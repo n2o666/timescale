@@ -1,0 +1,37 @@
+{
+  "name": "timescale",
+  "version": "0.17.0",
+  "description": "timescale · 日程与计划管理 · 提醒与可自定义桌宠",
+  "main": "./out/main/index.js",
+  "author": "Desktop Agent contributors",
+  "private": true,
+  "scripts": {
+    "dev": "electron-vite dev",
+    "dev:capture": "cross-env PET_CAPTURE=private/assets/_raw/capture_pet.png electron-vite dev",
+    "build": "electron-vite build",
+    "icons": "electron tools/build-icons.cjs",
+    "dist": "node tools/release.cjs",
+    "dist:setup": "node tools/release.cjs --setup",
+    "check:public": "node tools/check-public.cjs",
+    "test:release": "node --test tests/release.test.cjs",
+    "preview": "electron-vite preview",
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit -p tsconfig.node.json && tsc --noEmit -p tsconfig.web.json"
+  },
+  "devDependencies": {
+    "@types/node": "^22.9.0",
+    "@vitejs/plugin-vue": "^5.2.0",
+    "cross-env": "^7.0.3",
+    "electron": "^33.3.0",
+    "electron-builder": "^25.1.8",
+    "electron-vite": "^2.3.0",
+    "typescript": "^5.6.3",
+    "vite": "^5.4.10",
+    "vitest": "^2.1.9",
+    "vue": "^3.5.13"
+  },
+  "dependencies": {
+    "chokidar": "^5.0.0",
+    "read-excel-file": "9.3.20"
+  }
+}

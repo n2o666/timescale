@@ -1,0 +1,13 @@
+{
+  "id": "timescale",
+  "name": "timescale · 日程光点（默认）",
+  "poses": {
+    "idle": "idle.png",
+    "happy": "idle.png",
+    "alert": "idle.png",
+    "sleep": "idle.png",
+    "drag": "idle.png"
+  },
+  "baseHeight": 190,
+  "source": "原创应用 icon · 雾蓝日程卡片与暖黄提醒光点"
+}

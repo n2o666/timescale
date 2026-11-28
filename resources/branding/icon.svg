@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512" fill="none">
+  <title>timescale</title>
+  <desc>雾蓝色圆角方形中的米白日程卡片，配蓝色完成标记和暖黄色提醒光点。</desc>
+  <defs>
+    <linearGradient id="background" x1="88" y1="28" x2="438" y2="490" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#94B2C7"/>
+      <stop offset="1" stop-color="#6487A5"/>
+    </linearGradient>
+    <filter id="shadow" x="68" y="104" width="376" height="348" filterUnits="userSpaceOnUse" color-interpolation-filters="sRGB">
+      <feDropShadow dy="10" stdDeviation="12" flood-color="#2E506D" flood-opacity=".18"/>
+    </filter>
+  </defs>
+  <rect x="16" y="16" width="480" height="480" rx="112" fill="url(#background)"/>
+  <rect x="18" y="18" width="476" height="476" rx="110" stroke="white" stroke-opacity=".16" stroke-width="4"/>
+  <rect x="104" y="134" width="304" height="282" rx="42" fill="#FFF9EF" filter="url(#shadow)"/>
+  <path d="M148 222H364" stroke="#DCE5E8" stroke-width="10" stroke-linecap="round"/>
+  <path d="M180 116V160M318 116V160" stroke="#385B77" stroke-width="20" stroke-linecap="round"/>
+  <path d="M157 304L195 342L264 272" stroke="#577F9F" stroke-width="23" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M304 286H348M304 332H334" stroke="#BCCDD6" stroke-width="15" stroke-linecap="round"/>
+  <circle cx="390" cy="124" r="51" fill="#F3C66F" stroke="#FFF9EF" stroke-width="12"/>
+  <circle cx="377" cy="109" r="11" fill="#FFE4AB"/>
+</svg>

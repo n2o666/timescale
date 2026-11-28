@@ -1,0 +1,36 @@
+# 默认仅便携版；Setup 必须显式 npm run dist:setup。
+appId: com.timescale.app
+productName: timescale
+directories:
+  output: dist
+files:
+  - out/**
+  - '!**/*.map'
+extraResources:
+  # 皮肤与图标随包分发，运行时经 src/main/paths.ts 解析
+  - from: private/resources
+    to: .
+    filter:
+      - skins/**/skin.json
+      - skins/**/*.png
+      - skins/**/*.jpg
+      - skins/**/*.jpeg
+      - skins/**/*.webp
+      - skins/**/*.gif
+      - icon.png
+      - '!**/*.log'
+      - '!**/.mimosa/**'
+      - '!**/.zcode/**'
+win:
+  icon: private/build/icon.ico
+  target:
+    - portable
+nsis:
+  oneClick: false
+  allowToChangeInstallationDirectory: true
+  createDesktopShortcut: true
+  shortcutName: timescale
+  artifactName: timescale Setup ${version}.exe
+portable:
+  artifactName: timescale-便携版-${version}.exe
+

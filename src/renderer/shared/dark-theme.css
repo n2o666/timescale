@@ -1,0 +1,66 @@
+/* Shared by both Electron windows. Gold marks interaction; paper tones carry text. */
+:root .window.dark, :root .pet-root.dark {
+  color-scheme: dark;
+  --panel-bg: #100f0e;
+  --panel-titlebar: #141310;
+  --panel-sidebar: #171613;
+  --panel-card: #201e1a;
+  --panel-card-solid: #25221d;
+  --panel-input-bg: #1a1916;
+  --panel-fg: #f2ebde;
+  --panel-fg-soft: #ded4c3;
+  --panel-muted: #baaf9c;
+  --panel-faint: #a79c89;
+  --panel-faintest: #948a7a;
+  --panel-accent: #dfbe80;
+  --panel-accent-soft: #342c20;
+  --panel-selection: #24211c;
+  --panel-border: #493e2c;
+  --panel-titlebar-border: #3b3428;
+  --panel-card-border: #41392d;
+  --panel-input-border: #594c39;
+  --panel-check-border: #867459;
+  --panel-divider: #353027;
+  --panel-hover: #302b23;
+  --panel-switch-off: #49443a;
+  --panel-tag-bg: #28251e;
+  --panel-tag-border: #524738;
+  --panel-danger-text: #f49a89;
+  --panel-thumb-a: #201f1c;
+  --panel-thumb-b: #2d2a24;
+  --ui-accent: var(--panel-accent);
+  --ui-accent-tint: rgb(217 183 122 / 16%);
+  --ui-primary: linear-gradient(112deg, #c59e61, #eccf97 55%, #d3b079);
+  --ui-on-accent: #221b11;
+  --ui-rest: #ece0c1;
+}
+
+.window.dark .tab.active {
+  background: linear-gradient(100deg, var(--panel-accent-soft), var(--panel-sidebar));
+  box-shadow: inset 2px 0 var(--panel-accent);
+}
+.dark .tag-select option { background: var(--panel-card); color: var(--panel-fg); }
+/* Category colors are supplied inline by the user's tag catalog. */
+.dark :is(.tag-select, .tag-option, .tag-badge, .catalog-tag, .calendar-event, .all-day, .schedule-block)[style*="--tag-color"] {
+  background-color: color-mix(in srgb, var(--tag-color) 16%, var(--panel-bg)) !important;
+  color: var(--panel-fg) !important;
+  border-inline-start: 3px solid color-mix(in srgb, var(--tag-color) 70%, var(--panel-muted));
+}
+.dark :is(.tag-select, .tag-option):focus-visible { outline-color: var(--panel-accent); }
+.window.dark .switch.on { background: var(--panel-accent); }
+.window.dark .switch.on .knob { background: var(--ui-on-accent); }
+
+.pet-root.dark :is(.bubble .card, .tail, .quick-add, .qa-input) {
+  background: var(--panel-card);
+  border-color: var(--panel-input-border);
+  color: var(--panel-fg);
+}
+.pet-root.dark .qa-input { background: var(--panel-input-bg); }
+.pet-root.dark .qa-input:focus { border-color: var(--panel-accent); }
+.pet-root.dark :is(.qa-heading, .qa-close, .qa-preview) { color: var(--panel-fg-soft); }
+.pet-root.dark .qa-input::placeholder { color: var(--panel-faint); }
+.pet-root.dark :is(.qa-preview.ok, .qa-hint) { color: var(--panel-accent); }
+.pet-root.dark .qa-error { color: var(--panel-danger-text); }
+.pet-root.dark :is(.action, .qa-btn) { background: var(--panel-accent-soft); color: var(--panel-accent); }
+.pet-root.dark :is(.action:hover, .qa-btn:hover) { background: var(--panel-hover); }
+.pet-root.dark .qa-btn.primary { background: var(--ui-primary); color: var(--ui-on-accent); }
