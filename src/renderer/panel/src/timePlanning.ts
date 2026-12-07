@@ -1,5 +1,6 @@
 import type { Schedule, TimeBlock } from '@shared/types'
-import type { MinuteRange } from '@shared/timeBlocks'
+import { firstFreeSlot, type MinuteRange } from '../../../shared/timeBlocks'
+import { EXAM_WINDOW_DAYS } from '../../../shared/exams'
 import { addDays, calendarOccurrence, dateKey } from './calendar'
 
 export interface ScheduleSegment extends MinuteRange { key: string; schedule: Schedule; occurrence: string }
@@ -12,7 +13,7 @@ const wallMinute = (time: string): number => {
 export function scheduleSegments(schedules: Schedule[], day: Date): ScheduleSegment[] {
   const start = wallMinute(`${dateKey(day)}T00:00`)
   return schedules.flatMap((schedule) => {
-    if (schedule.allDay) return []
+    if (schedule.allDay || schedule.timePrecision === 'week') return []
     const duration = schedule.endTime ? wallMinute(schedule.endTime) - wallMinute(schedule.time) : 30
     if (!Number.isFinite(duration) || duration <= 0) return []
     const segments: ScheduleSegment[] = []
@@ -28,6 +29,22 @@ export function scheduleSegments(schedules: Schedule[], day: Date): ScheduleSegm
     }
     return segments
   })
+}
+
+export function findExamReviewSlot(schedules: Schedule[], plans: TimeBlock[], now: Date, deadline?: string): Pick<TimeBlock, 'date' | 'startMinute' | 'endMinute'> | null {
+  const duration = 60
+  const today = dateKey(now)
+  const currentMinute = Math.ceil((now.getHours() * 3600 + now.getMinutes() * 60 + now.getSeconds() + now.getMilliseconds() / 1000) / 60)
+  for (let offset = 0; offset < EXAM_WINDOW_DAYS; offset++) {
+    const day = addDays(now, offset)
+    const date = dateKey(day)
+    if (deadline && date > deadline.slice(0, 10)) break
+    const cutoff = deadline?.slice(0, 10) === date ? Number(deadline.slice(11, 13)) * 60 + Number(deadline.slice(14, 16)) : 1440
+    const ranges = [...scheduleSegments(schedules, day), ...plans.filter(plan => plan.date === date).map(plan => ({ start: plan.startMinute, end: plan.endMinute }))]
+    const start = firstFreeSlot(ranges, duration, date === today ? Math.max(540, currentMinute) : 540, Math.min(1320, cutoff))
+    if (start !== null) return { date, startMinute: start, endMinute: start + duration }
+  }
+  return null
 }
 
 export function layoutTimeline(schedules: ScheduleSegment[], plans: TimeBlock[]) {

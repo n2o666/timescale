@@ -74,8 +74,9 @@ export function advancePomodoro(): void {
   }
 }
 
-export function startPomodoro(workMin?: unknown, breakMin?: unknown, goal?: unknown): PomodoroState {
+export function startPomodoro(workMin?: unknown, breakMin?: unknown, goal?: unknown, onlyIfIdle = false): PomodoroState {
   getPomodoroState()
+  if (onlyIfIdle && current.phase !== 'idle') throw new Error('番茄钟还有一轮正在运行，请先结束当前计时。')
   current.workMinutes = coerceMinutes(workMin, 25)
   current.breakMinutes = coerceMinutes(breakMin, 5)
   current.goal = typeof goal === 'string' ? goal.trim().slice(0, 100) : ''

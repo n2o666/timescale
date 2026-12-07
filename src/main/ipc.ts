@@ -40,6 +40,9 @@ export const openPanel = async (): Promise<boolean> => {
   if (panelWin && !panelWin.isDestroyed()) return showWindow(panelWin, true)
   return false
 }
+export async function openExams(): Promise<void> {
+  if (await openPanel() && panelWin && !panelWin.isDestroyed()) panelWin.webContents.send(IPC.PanelBus, { type: 'showExams' } satisfies PanelBusMessage)
+}
 /** 主界面快捷键与桌宠相同：再次按下隐藏，最小化时恢复。 */
 export const togglePanelVisible = async (): Promise<boolean> => {
   if (panelWin && !panelWin.isDestroyed() && isWindowRequestedVisible(panelWin) && !panelWin.isMinimized()) {
@@ -137,7 +140,7 @@ export function registerIpc(): void {
     saveSettings({ ...s, pet: { ...s.pet, x, y } })
   })
 
-  ipcMain.on(IPC.PetOpenPanel, () => openPanel())
+  ipcMain.on(IPC.PetOpenPanel, (_e, destination?: unknown) => destination === 'exams' ? openExams() : openPanel())
   ipcMain.on(IPC.PanelClose, () => {
     if (panelWin && !panelWin.isDestroyed()) hideWindow(panelWin)
   })

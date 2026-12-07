@@ -16,6 +16,7 @@ function keyOn(base: Date, hh: string, mm: string): string {
 
 /** base 当天该日程的发生键；当天不该发生返回 null（none 仅首次日期那天匹配） */
 export function occurrenceOn(s: Schedule, base: Date): string | null {
+  if (s.timePrecision === 'week') return null
   if (!RE_TIME.test(s.time)) return null
   const hh = s.time.slice(11, 13)
   const mm = s.time.slice(14, 16)
@@ -38,6 +39,7 @@ export function occurrenceOn(s: Schedule, base: Date): string | null {
  * 一次性日程原样返回首个时刻；time 格式非法返回空。
  */
 export function upcomingOccurrences(s: Schedule, now: Date, count = 2, horizonDays = 62): string[] {
+  if (s.timePrecision === 'week') return []
   if (!RE_TIME.test(s.time)) return []
   if (s.repeat.type === 'none') return [s.time]
   const day0 = (d: Date): Date => new Date(d.getFullYear(), d.getMonth(), d.getDate())

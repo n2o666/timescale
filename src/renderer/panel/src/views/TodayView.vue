@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import type { PanelBusMessage, PlanSnapshot, PlanTask, PomodoroState, Schedule, WeeklyStats } from '@shared/types'
+import { examMinutesText, examOccurrences, examSlotText } from '@shared/exams'
 import { useScheduleTags } from '@renderer/shared/useScheduleTags'
 import TagBadge from '@renderer/shared/TagBadge.vue'
 import PomodoroFocus from '../components/PomodoroFocus.vue'
@@ -9,7 +10,8 @@ const { tags } = useScheduleTags()
 let stopPanel: (() => void) | undefined
 
 // App.vue 的快速录入条保存成功后递增 refreshKey → 这里重新 load()
-const props = defineProps<{ refreshKey?: number; focusTimerKey?: number }>()
+const props = defineProps<{ refreshKey?: number; focusTimerKey?: number; reviewFocusKey?: number }>()
+const emit = defineEmits<{ 'open-exams': [] }>()
 const timerCard = ref<HTMLElement | null>(null)
 function scrollToTimer(): void { timerCard.value?.scrollIntoView({ block: 'nearest' }) }
 watch(() => props.focusTimerKey, scrollToTimer, { flush: 'post' })
@@ -22,6 +24,23 @@ watch(
 )
 
 const schedules = ref<Schedule[]>([])
+const examNow = ref(new Date())
+let examTicker: ReturnType<typeof setInterval> | undefined
+const examDate = new Intl.DateTimeFormat('zh-CN', { month: 'long', day: 'numeric', weekday: 'short' })
+const nextExam = computed(() => {
+  const exams = examOccurrences(schedules.value, examNow.value)
+  return exams.find(e => e.days || e.schedule.allDay || (e.end ?? Date.parse(e.time)) >= +examNow.value) ?? exams[0]
+})
+const examCountdown = computed(() => {
+  const exam = nextExam.value
+  if (!exam) return ''
+  if (exam.schedule.allDay) return exam.days ? `还有 ${exam.days} 天` : '今天考试'
+  const start = Date.parse(exam.time)
+  const minutes = Math.ceil((start - +examNow.value) / 60_000)
+  if (minutes <= 0) return exam.end && +examNow.value < exam.end ? '正在考试' : '已开考'
+  if (minutes < 180) return `还有 ${examMinutesText(minutes)}`
+  return exam.days ? `还有 ${exam.days} 天` : `今天 ${exam.time.slice(11)} 开考`
+})
 const snapshot = ref<PlanSnapshot>({ workspaces: [], updatedAt: 0 })
 const stats = ref<WeeklyStats | null>(null)
 const loading = ref(false)
@@ -32,6 +51,7 @@ const pad = (n: number): string => String(n).padStart(2, '0')
 
 /** 今日 occurrence 键，与主进程 scheduler 同一套规则（每类 repeat 每天至多一个 occurrence） */
 function occurrenceForToday(s: Schedule, base: Date): string | null {
+  if (s.timePrecision === 'week') return null
   if (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(s.time)) return null
   const hh = s.time.slice(11, 13)
   const mm = s.time.slice(14, 16)
@@ -50,6 +70,7 @@ function occurrenceForToday(s: Schedule, base: Date): string | null {
 
 onMounted(() => {
   void load()
+  examTicker = setInterval(() => { examNow.value = new Date() }, 15_000)
   stopPanel = window.api.onPanelBus(handlePanelMsg)
   void window.api
     .pomodoro.get()
@@ -57,12 +78,14 @@ onMounted(() => {
       pomoPreset.value = POMO_PRESETS.find((preset) => preset.work === state.workMinutes && preset.rest === state.breakMinutes)
         ?? POMO_PRESETS[1]
       pomo.value = state
+      if (props.reviewFocusKey) focusScreen.value?.open()
     })
     .catch(() => {})
 })
 
 onUnmounted(() => {
   stopPanel?.()
+  clearInterval(examTicker)
 })
 
 async function load(): Promise<void> {
@@ -324,6 +347,19 @@ async function togglePlan(e: PlanEntry): Promise<void> {
       <button class="refresh" :disabled="loading" title="刷新" @click="load">{{ loading ? '…' : '刷新' }}</button>
     </header>
 
+    <button v-if="nextExam" type="button" class="exam-preview" @click="emit('open-exams')">
+      <span class="exam-preview-info">
+        <span class="exam-preview-label">最近考试</span>
+        <strong>{{ nextExam.schedule.title }}</strong>
+        <span>{{ examDate.format(new Date(nextExam.time)) }} · {{ examSlotText(nextExam) }}<template v-if="nextExam.schedule.exam?.room"> · {{ nextExam.schedule.exam.room }}</template></span>
+        <span v-if="nextExam.days === 0 && (nextExam.schedule.exam?.seat || nextExam.schedule.exam?.departure)">
+          <template v-if="nextExam.schedule.exam?.seat">座位 {{ nextExam.schedule.exam.seat }}</template><template v-if="nextExam.schedule.exam?.seat && nextExam.schedule.exam?.departure"> · </template><template v-if="nextExam.schedule.exam?.departure">建议 {{ nextExam.schedule.exam.departure }} 出发</template>
+        </span>
+        <span v-if="nextExam.days === 0 && nextExam.schedule.exam?.supplies">必带 {{ nextExam.schedule.exam.supplies }}</span>
+      </span>
+      <span class="exam-preview-count"><strong>{{ examCountdown }}</strong><span>查看考试看板 →</span></span>
+    </button>
+
     <section
       v-if="nextUp"
       class="next"
@@ -458,6 +494,17 @@ async function togglePlan(e: PlanEntry): Promise<void> {
 </template>
 
 <style scoped>
+.exam-preview {
+  display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 14px;
+  padding: 16px 20px; text-align: start; border: 1px solid var(--panel-input-border); border-radius: 16px; cursor: pointer;
+  background: linear-gradient(115deg, var(--panel-accent-soft), var(--panel-card) 85%); color: var(--panel-fg);
+}
+.exam-preview:hover { border-color: var(--panel-accent); }
+.exam-preview-info, .exam-preview-count { min-width: 0; display: grid; gap: 5px; font-size: 12px; color: var(--panel-muted); overflow-wrap: anywhere; }
+.exam-preview-info strong { color: var(--panel-fg); font-size: 19px; }
+.exam-preview-label, .exam-preview-count strong { color: var(--panel-accent); }
+.exam-preview-count strong { font-size: clamp(18px, 3vw, 28px); font-variant-numeric: tabular-nums; }
+.exam-preview-count { justify-items: end; margin-inline-start: auto; }
 .lesson-label { color: var(--panel-muted); font-size: 11px; }
 .page {
   max-width: 1100px;

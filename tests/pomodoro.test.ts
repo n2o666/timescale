@@ -20,6 +20,12 @@ beforeEach(async () => {
 afterEach(() => vi.useRealTimers())
 
 describe('番茄钟', () => {
+  it('开始复习时保留正在运行的计时', () => {
+    pomodoro.startPomodoro(25, 5, '当前任务')
+    expect(() => pomodoro.startPomodoro(25, 5, '复习', true)).toThrow()
+    expect(pomodoro.getPomodoroState().goal).toBe('当前任务')
+  })
+
   it('暂停冻结剩余时间，继续后只计剩下的时间', () => {
     pomodoro.startPomodoro(1, 3, '  写完初稿  ')
     vi.advanceTimersByTime(21_500)

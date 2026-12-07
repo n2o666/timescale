@@ -7,7 +7,7 @@ const api: PetApi = {
   press: (x?: number, y?: number) => ipcRenderer.send(IPC.PetPress, x, y),
   dragStart: () => ipcRenderer.send(IPC.PetDragStart),
   dragEnd: () => ipcRenderer.send(IPC.PetDragEnd),
-  openPanel: () => ipcRenderer.send(IPC.PetOpenPanel),
+  openPanel: (destination) => ipcRenderer.send(IPC.PetOpenPanel, destination),
   closePanel: () => ipcRenderer.send(IPC.PanelClose),
   onBus: (cb: (msg: PetBusMessage) => void) => {
     const listener = (_e: Electron.IpcRendererEvent, msg: PetBusMessage): void => cb(msg)
@@ -23,7 +23,7 @@ const api: PetApi = {
     weekly: () => ipcRenderer.invoke(IPC.StatsGetWeekly)
   },
   pomodoro: {
-    start: (workMin, breakMin, goal) => ipcRenderer.invoke(IPC.PomodoroStart, workMin, breakMin, goal),
+    start: (workMin, breakMin, goal, onlyIfIdle) => ipcRenderer.invoke(IPC.PomodoroStart, workMin, breakMin, goal, onlyIfIdle),
     pause: () => ipcRenderer.invoke(IPC.PomodoroPause),
     resume: () => ipcRenderer.invoke(IPC.PomodoroResume),
     stop: () => ipcRenderer.invoke(IPC.PomodoroStop),
@@ -47,6 +47,9 @@ const api: PetApi = {
     parse: (text: string) => ipcRenderer.invoke(IPC.SchedulesParse, text),
     list: () => ipcRenderer.invoke(IPC.SchedulesList),
     upsert: (s) => ipcRenderer.invoke(IPC.SchedulesUpsert, s),
+    updateExam: (id, details, timing) => ipcRenderer.invoke(IPC.SchedulesUpdateExam, id, details, timing),
+    previewTisExams: () => ipcRenderer.invoke(IPC.SchedulesPreviewTisExams),
+    importTisExams: (firstMonday) => ipcRenderer.invoke(IPC.SchedulesImportTisExams, firstMonday),
     remove: (id: string) => ipcRenderer.invoke(IPC.SchedulesDelete, id),
     toggleDone: (id: string, occurrenceKey: string) =>
       ipcRenderer.invoke(IPC.SchedulesToggleDone, { id, occurrenceKey })

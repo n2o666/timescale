@@ -1,6 +1,6 @@
 {
   "name": "timescale",
-  "version": "0.17.0",
+  "version": "0.18.2",
   "description": "timescale · 日程与计划管理 · 提醒与可自定义桌宠",
   "main": "./out/main/index.js",
   "author": "Desktop Agent contributors",

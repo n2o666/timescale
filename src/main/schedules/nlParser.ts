@@ -3,6 +3,7 @@
  * 日期：今天/明天/后天/大后天/周X/下周X/礼拜X/N号/N日/M月N日（日/号可省）/M.D（10.24；斜杠 10/24 易与比例、
  *       分数混淆，故意不识别）/YYYY-M-D（YYYY.M.D 同，显式年份不跨年顺延）/月底（日期缺省=今天，仅时刻已过时顺延明天）。
  * 相对时长：N分钟后/N小时后（数字可带一位小数如 10.5小时后，也支持 半小时/一个半小时/两小时）。
+ * 相对周：下周/下下周/三周后，只有所在周时记为周待定，带星期几时按该周的具体日期解析。
  * 时间：时段词(早上/早晨/上午/中午/下午/傍晚/晚上/夜里/凌晨) + X点[半/一刻/三刻/整/N分]/X时/X:NN；
  *       快捷组合 明早/今早/今晚/明晚 在没有明确钟点时取默认（早9/晚19）。
  * 时间段：「起点 到/至/~ 终点」（上午十点到十二点 / 晚上8点到10点半 / 9:00-11:00），
@@ -11,6 +12,7 @@
  * 输出 time 为本地时间 'YYYY-MM-DDTHH:mm'（不带秒）；识别到时间段时 endTime 同格式且晚于 time。
  */
 import type { ParsedScheduleDraft } from '@shared/types'
+import { weekAnchor } from '../../shared/scheduleWeeks'
 
 const pad = (n: number): string => String(n).padStart(2, '0')
 
@@ -54,6 +56,15 @@ const RE_SHORTCUT = /(明早上?|今早上?|明晚(?!上)|今晚(?!上))/
 /** 相对时长：45分钟后/3小时后/半小时后/一个半小时后/10.5小时后。「X个半」只配小时；数字允许一位小数 */
 const RE_REL = /(?:(一|两|二|三|四|五|六|七|八|九|十)\s*个\s*半|(\d{1,3}(?:[.。]\d)?|半|一|两|二|三|四|五|六|七|八|九|十))\s*(?:个)?\s*(小时|分钟)\s*(?:之|以)?后/
 
+const RE_WEEK_AFTER = /(?<![第\d.．零〇一二两三四五六七八九十百千万])(\d{1,3}|[一二两三四五六七八九]?十[一二三四五六七八九]?|[一二两三四五六七八九])\s*个?\s*(?:周|星期|礼拜)\s*(?:之|以)?后(?:[\s，,的]*(?:周|星期|礼拜)\s*([一二三四五六日天]))?/
+
+function weekCount(raw: string): number {
+  if (/^\d/.test(raw)) return Number(raw)
+  if (!raw.includes('十')) return CN_HOUR[raw]
+  const [tens, units] = raw.split('十')
+  return (CN_HOUR[tens] ?? 1) * 10 + (CN_HOUR[units] ?? 0)
+}
+
 /** YYYY-M-D / YYYY.M.D：显式年份，不做跨年顺延。斜杠不作为日期分隔符（10/24 易误判为比例/分数） */
 const RE_YMD = /(?<!\d)(\d{4})\s*[.-]\s*(\d{1,2})\s*[.-]\s*(\d{1,2})(?!\d)/
 
@@ -69,8 +80,9 @@ const DATE_PATTERNS: { re: RegExp; kind: string }[] = [
   { re: /后天/, kind: 'delta2' },
   { re: /明天|明日/, kind: 'delta1' },
   { re: /今天|今日/, kind: 'delta0' },
-  { re: /下(?:周|礼拜|星期)([一二三四五六日天])/, kind: 'nextWeek' },
-  { re: /(?:这|本|每)?(?:周|礼拜|星期)([一二三四五六日天])/, kind: 'week' },
+  { re: /(下下|下)(?:个)?(?:周|礼拜|星期)(?:\s*的?\s*(?:周|礼拜|星期))?\s*([一二三四五六日天])/, kind: 'nextWeek' },
+  { re: RE_WEEK_AFTER, kind: 'weekAfter' },
+  { re: /(?<![\d〇零一二两三四五六七八九十百])(?:这|本|每)?(?:周|礼拜|星期)([一二三四五六日天])/, kind: 'week' },
   { re: RE_REL, kind: 'rel' },
   { re: RE_YMD, kind: 'ymd' },
   { re: /(\d{1,2})月(\d{1,2})(?:[日号])?/, kind: 'monthDay' },
@@ -211,6 +223,7 @@ export function parseSchedule(text: string, now: Date = new Date()): ParsedSched
   }
 
   let dayDelta: number | null = null
+  let weekDelta: number | null = null
   let absDate: { y: number; m: number; d: number } | null = null
   let relMs: number | null = null
   let impliedPeriod: 'morning' | 'evening' | null = null
@@ -267,10 +280,17 @@ export function parseSchedule(text: string, now: Date = new Date()): ParsedSched
         matched = true
         break
       case 'nextWeek':
-        // 下周X = 下周一 + (X-1)；无论今天星期几都指向下一个日历周
-        dayDelta = 7 - nowDay + WEEKDAY_CN[m[1]]
+        dayDelta = (m[1] === '下下' ? 14 : 7) - nowDay + WEEKDAY_CN[m[2]]
         matched = true
         break
+      case 'weekAfter': {
+        const weeks = weekCount(m[1])
+        if (weeks < 1) break
+        if (m[2]) dayDelta = weeks * 7 - nowDay + WEEKDAY_CN[m[2]]
+        else weekDelta = weeks
+        matched = true
+        break
+      }
       case 'week':
         // 周X = 今天或之后的最近一个周X（当天即今天）
         dayDelta = (WEEKDAY_CN[m[1]] - nowDay + 7) % 7
@@ -323,6 +343,22 @@ export function parseSchedule(text: string, now: Date = new Date()): ParsedSched
     if (!matched) continue
     rest = rest.slice(0, m.index) + ' ' + rest.slice(m.index + m[0].length)
     break // 只取一处日期表达
+  }
+
+  // 只给出某一周时保留为待定事项，不猜测具体日期或钟点。
+  if (dayDelta === null && absDate === null && relMs === null) {
+    if (weekDelta === null) {
+      const week = take(/(下下|下|这|本)(?:个)?(?:周|星期|礼拜)(?!\s*[一二三四五六日天末])/)
+      if (week) weekDelta = week[1] === '下下' ? 2 : week[1] === '下' ? 1 : 0
+    }
+    if (weekDelta !== null) {
+      const anchor = weekAnchor(fmtLocal(new Date(now.getFullYear(), now.getMonth(), now.getDate() + weekDelta * 7)))!
+      const end = new Date(anchor)
+      end.setDate(end.getDate() + 6)
+      const title = cleanTitle(rest)
+      return { ok: title.length > 0, title, time: anchor, timePrecision: 'week', confidence: 'high',
+        timeText: `${anchor.slice(0, 10)} 至 ${fmtLocal(end).slice(0, 10)} · 周内待定` }
+    }
   }
 
   // 3+4. 时段词与钟点（相对时长已直接定位到时刻，不再解析钟点）。

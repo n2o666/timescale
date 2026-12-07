@@ -2,11 +2,11 @@
  * 日程模块 IPC：NL 解析 / CRUD / 完成 toggle。
  * 注册完顺带 startScheduler()（src/main/index.ts 只调这里，不直接碰调度器）。
  */
-import { ipcMain } from 'electron'
+import { BrowserWindow, ipcMain } from 'electron'
 import { IPC } from '@shared/ipc'
-import type { RepeatType, Schedule } from '@shared/types'
+import type { RepeatType, Schedule, TisExamPreview } from '@shared/types'
 import { parseSchedule } from './nlParser'
-import { listSchedules, removeSchedule, upsertSchedule, listTimeBlocks, upsertTimeBlock, removeTimeBlock, listTimetables } from './store'
+import { listSchedules, removeSchedule, upsertSchedule, listTimeBlocks, upsertTimeBlock, removeTimeBlock, listTimetables, saveTisExams } from './store'
 import { startScheduler } from '../scheduler'
 import { celebrate, sendPanel } from '../bus'
 import { loadSettings } from '../store/settings'
@@ -14,6 +14,10 @@ import { getScheduleTags, scheduleTag } from '@shared/scheduleTags'
 import { registerBlackboardIpc } from './blackboard'
 import { registerTimetableIpc } from './timetableIpc'
 import { timetableSchedules } from './timetable'
+import { weekAnchor } from '@shared/scheduleWeeks'
+import { examTiming, isExam, validateExamDetails } from '@shared/exams'
+import { parseTisExams } from './tisExams'
+import { readTisExamTable } from './tisExamReader'
 
 const RE_TIME = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/
 const REPEAT_TYPES: RepeatType[] = ['none', 'daily', 'weekly', 'weekdays']
@@ -51,6 +55,15 @@ function sanitize(raw: unknown): Schedule | null {
     doneOccurrences,
     createdAt: typeof input.createdAt === 'number' && Number.isFinite(input.createdAt) ? input.createdAt : Date.now()
   }
+  if (input.timePrecision === 'week') {
+    const anchor = weekAnchor(item.time)
+    if (!anchor) return null
+    item.timePrecision = 'week'
+    item.time = anchor
+    item.repeat = { type: 'none' }
+    item.remindOffsets = []
+    return item
+  }
   // 全天日程：钟点归一到 00:00（渲染层表单可能带残留时刻），时间段与全天互斥
   if (input.allDay === true) {
     item.allDay = true
@@ -69,6 +82,32 @@ function sanitize(raw: unknown): Schedule | null {
 }
 
 export function registerScheduleIpc(): void {
+  const tisDrafts = new WeakMap<Electron.WebContents, TisExamPreview>()
+  const tisReading = new WeakSet<Electron.WebContents>()
+
+  ipcMain.handle(IPC.SchedulesPreviewTisExams, async ({ sender }) => {
+    const parent = BrowserWindow.fromWebContents(sender)
+    if (!parent || tisReading.has(sender)) return null
+    tisDrafts.delete(sender)
+    tisReading.add(sender)
+    try {
+      const rows = await readTisExamTable(parent)
+      if (!rows) return null
+      const preview = parseTisExams(rows)
+      tisDrafts.set(sender, preview)
+      return preview
+    } finally { tisReading.delete(sender) }
+  })
+
+  ipcMain.handle(IPC.SchedulesImportTisExams, ({ sender }, selected: unknown) => {
+    const term = tisDrafts.get(sender)?.terms.find(option => option.firstMonday === selected)
+    if (!term) throw new Error('请先读取 TIS 考试并确认学期。')
+    const result = saveTisExams(term.firstMonday, term.entries)
+    tisDrafts.delete(sender)
+    if (result.added || result.updated) sendPanel({ type: 'schedulesChanged' })
+    return result
+  })
+
   ipcMain.handle(IPC.TimeBlocksList, () => listTimeBlocks())
   ipcMain.handle(IPC.TimeBlocksUpsert, (_e, raw: unknown) => {
     upsertTimeBlock(raw)
@@ -103,8 +142,40 @@ export function registerScheduleIpc(): void {
         item.snoozedUntil = fmtLocalMinute(new Date(Date.now() + minutes * 60_000))
       }
     }
+    // 考试资料由专用更新入口保存，日程编辑和桌宠贪睡沿用最新的资料。
+    if (prev?.exam) item.exam = prev.exam
+    if (prev?.tisExam) item.tisExam = prev.tisExam
     upsertSchedule(item)
     sendPanel({ type: 'schedulesChanged' })
+  })
+
+  ipcMain.handle(IPC.SchedulesUpdateExam, (_e, id: unknown, details: unknown, timing?: unknown) => {
+    const previous = listSchedules().find((item) => item.id === id)
+    if (!previous || !isExam(previous)) throw new Error('找不到这条考试日程')
+    if (!details || typeof details !== 'object' || Array.isArray(details)) throw new Error('考试详情无效')
+    const exam = validateExamDetails({ ...previous.exam, ...details })
+    const next = { ...previous, exam }
+    if (timing !== undefined) {
+      const when = examTiming(previous, timing)
+      if (!when.allDay && !when.timePrecision && exam.departure && exam.departure >= when.time.slice(11)) {
+        throw new Error('出发时间需早于开考时间')
+      }
+      next.time = when.time
+      next.endTime = when.endTime
+      next.allDay = when.allDay
+      next.timePrecision = when.timePrecision
+      if (when.time !== previous.time) {
+        next.snoozedUntil = undefined
+        if (previous.repeat.type === 'none') next.doneOccurrences = previous.doneOccurrences.map(key => key === previous.time ? when.time : key)
+        if (previous.repeat.type === 'weekly') next.repeat = { type: 'weekly', byDay: new Date(when.time).getDay() || 7 }
+      }
+      if (!when.allDay && !when.timePrecision && (previous.allDay || previous.timePrecision) && !next.remindOffsets.length) {
+        next.remindOffsets = loadSettings().reminder.advanceMinutes
+      }
+    }
+    const saved = upsertSchedule(next)
+    sendPanel({ type: 'schedulesChanged' })
+    return saved
   })
 
   ipcMain.handle(IPC.SchedulesDelete, (_e, id: unknown) => {

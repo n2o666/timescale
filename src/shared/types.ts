@@ -58,15 +58,69 @@ export interface BlackboardAssignment {
   uidId?: string
 }
 
+export interface ExamTask {
+  id: string
+  title: string
+  done: boolean
+}
+
+export interface ExamDetails {
+  room: string
+  seat: string
+  departure: string
+  supplies: string
+  scope: string
+  preparationReminder: string
+  departureReminder: boolean
+  tasks: ExamTask[]
+}
+
+export interface ExamTiming {
+  date: string
+  start: string
+  endTime: string
+}
+
+export interface TisExamSource {
+  firstMonday: string
+  courseCode: string
+  kind: string
+}
+
+export interface TisExamEntry {
+  courseCode: string
+  title: string
+  kind: string
+  time: string
+  endTime: string
+  room: string
+}
+
+export interface TisExamPreview {
+  terms: { firstMonday: string; entries: TisExamEntry[] }[]
+  skipped: number
+}
+
+export interface TisExamImportResult {
+  added: number
+  updated: number
+  unchanged: number
+  skipped: number
+}
+
 export interface Schedule {
   id: string
   title: string
   blackboard?: BlackboardAssignment
   timetable?: { name: string; room: string; week: number }
+  exam?: ExamDetails
+  tisExam?: TisExamSource
   /** 属性 id，旧日程未填写时视为 general。 */
   tagId?: string
   /** 本地时间 'YYYY-MM-DDTHH:mm'（首次发生时间） */
   time: string
+  /** 仅确定所在周：time 为该周周一 00:00 的归档锚点，不代表发生时间。 */
+  timePrecision?: 'week'
   /** 全天日程：只定日期不定钟点（time 的钟点部分为 00:00），不做定时提醒 */
   allDay?: boolean
   /** 时间段结束时刻（可选）；同格式，晚于 time，跨零点时为次日。提醒只按 time 触发 */
@@ -119,6 +173,7 @@ export interface ParsedScheduleDraft {
   ok: boolean
   title: string
   time?: string
+  timePrecision?: 'week'
   /** 只有日期没有钟点：全天日程（time 的钟点部分为 00:00），不做定时提醒 */
   allDay?: boolean
   /** 识别出的时间段终点（如「上午十点到十二点」）；本地 'YYYY-MM-DDTHH:mm'，晚于 time */
@@ -271,13 +326,16 @@ export interface PetApi {
   /** 长按判定通过后调用：用 press() 记录的关系开始跟随 */
   dragStart(): void
   dragEnd(): void
-  openPanel(): void
+  openPanel(destination?: 'exams'): void
   closePanel(): void
   onBus(cb: (msg: PetBusMessage) => void): () => void
   schedules: {
     parse(text: string): Promise<ParsedScheduleDraft>
     list(): Promise<Schedule[]>
     upsert(s: Schedule): Promise<void>
+    updateExam(id: string, details: Partial<ExamDetails>, timing?: ExamTiming): Promise<Schedule>
+    previewTisExams(): Promise<TisExamPreview | null>
+    importTisExams(firstMonday: string): Promise<TisExamImportResult>
     remove(id: string): Promise<void>
     /** 返回该次完成后的 done 状态 */
     toggleDone(id: string, occurrenceKey: string): Promise<boolean>
@@ -326,7 +384,7 @@ export interface PetApi {
   }
   /** 番茄钟（三期） */
   pomodoro: {
-    start(workMin?: number, breakMin?: number, goal?: string): Promise<PomodoroState>
+    start(workMin?: number, breakMin?: number, goal?: string, onlyIfIdle?: boolean): Promise<PomodoroState>
     pause(): Promise<PomodoroState>
     resume(): Promise<PomodoroState>
     stop(): Promise<PomodoroState>

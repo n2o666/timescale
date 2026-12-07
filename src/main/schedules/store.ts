@@ -6,12 +6,14 @@ import { app } from 'electron'
 import { randomUUID } from 'crypto'
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'fs'
 import { join } from 'path'
-import type { Schedule, TimeBlock } from '@shared/types'
+import type { Schedule, TimeBlock, TisExamEntry, TisExamImportResult } from '@shared/types'
 import { validateTimeBlock } from '@shared/timeBlocks'
+import { validateExamDetails } from '@shared/exams'
 import { restoreLatest } from '../store/backup'
 import type { BlackboardCalendarEntry } from './blackboardCalendar'
 import { blackboardTitle, ignoredAssignmentKeys, mergeBlackboardSchedules } from './blackboardSchedules'
 import type { Timetable } from './timetable'
+import { mergeTisExams } from './tisExams'
 
 interface ScheduleFile {
   version: 1
@@ -31,7 +33,11 @@ function parse(raw: string): ScheduleFile {
   const parsed = JSON.parse(raw) as Partial<ScheduleFile>
   return {
     version: 1,
-    items: Array.isArray(parsed.items) ? parsed.items : [],
+    items: Array.isArray(parsed.items) ? parsed.items.map((item) => {
+      if (!item?.exam) return item
+      try { return { ...item, exam: validateExamDetails(item.exam) } }
+      catch { return { ...item, exam: undefined } }
+    }) : [],
     timeBlocks: Array.isArray(parsed.timeBlocks) ? parsed.timeBlocks.flatMap((block) => {
       try { return [validateTimeBlock(block)] } catch { return [] }
     }) : [],
@@ -71,6 +77,13 @@ function save(next: ScheduleFile): void {
 
 export function listSchedules(): Schedule[] {
   return load().items
+}
+
+export function saveTisExams(firstMonday: string, entries: TisExamEntry[]): TisExamImportResult {
+  const store = load()
+  const { items, result } = mergeTisExams(store.items, firstMonday, entries, Date.now())
+  if (result.added || result.updated) save({ ...store, items })
+  return result
 }
 
 export function listTimetables(): Timetable[] {

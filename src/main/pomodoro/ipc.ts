@@ -4,8 +4,8 @@ import { advancePomodoro, getPomodoroState, pausePomodoro, resumePomodoro, start
 import { registerPomodoroFloat } from './floatWindow'
 
 export function registerPomodoroIpc(): void {
-  ipcMain.handle(IPC.PomodoroStart, (_e, workMin?: unknown, breakMin?: unknown, goal?: unknown) =>
-    startPomodoro(workMin, breakMin, goal)
+  ipcMain.handle(IPC.PomodoroStart, (_e, workMin?: unknown, breakMin?: unknown, goal?: unknown, onlyIfIdle?: unknown) =>
+    startPomodoro(workMin, breakMin, goal, onlyIfIdle === true)
   )
   ipcMain.handle(IPC.PomodoroPause, () => pausePomodoro())
   ipcMain.handle(IPC.PomodoroResume, () => resumePomodoro())

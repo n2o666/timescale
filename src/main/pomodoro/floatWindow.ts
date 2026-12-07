@@ -1,6 +1,6 @@
 import { app, BrowserWindow, ipcMain, screen } from 'electron'
 import { join } from 'node:path'
-import { IPC } from '@shared/ipc'
+import { IPC } from '../../shared/ipc'
 import { sendPanel } from '../bus'
 import { getPanelWindow, openPanel } from '../ipc'
 import { getPomodoroState, onPomodoroStateChanged } from './index'
@@ -18,6 +18,13 @@ export function registerPomodoroFloat(): void {
   let dismissed = false
   let timeout: ReturnType<typeof setTimeout> | undefined
 
+  function raise(): void {
+    if (!floating || floating.isDestroyed() || !floating.isVisible()) return
+    // 与桌宠使用同一置顶层级；切换应用后抬升窗口但不抢输入焦点。
+    floating.setAlwaysOnTop(true, 'screen-saver')
+    floating.moveTop()
+  }
+
   async function show(): Promise<void> {
     if (!floating) {
       const area = screen.getDisplayNearestPoint(screen.getCursorScreenPoint()).workArea
@@ -28,6 +35,8 @@ export function registerPomodoroFloat(): void {
         webPreferences: { preload: join(__dirname, '../preload/index.js'), sandbox: true, backgroundThrottling: false }
       })
       floating = win
+      win.setAlwaysOnTop(true, 'screen-saver')
+      win.on('blur', raise)
       win.on('closed', () => { floating = undefined; loading = undefined })
       const base = process.env.ELECTRON_RENDERER_URL
       loading = base
@@ -40,9 +49,12 @@ export function registerPomodoroFloat(): void {
       if (!win.isDestroyed()) win.destroy()
       throw error
     }
-    if (win.isDestroyed() || dismissed || (!inBackground && !pinned) || getPomodoroState().phase === 'idle' || win.isVisible()) return
-    win.webContents.send(IPC.PanelBus, { type: 'settingsChanged' })
-    win.showInactive()
+    if (win.isDestroyed() || dismissed || (!inBackground && !pinned) || getPomodoroState().phase === 'idle') return
+    if (!win.isVisible()) {
+      win.webContents.send(IPC.PanelBus, { type: 'settingsChanged' })
+      win.showInactive()
+    }
+    raise()
   }
 
   function foreground(): void {

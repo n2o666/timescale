@@ -1,5 +1,6 @@
 import { occurrenceOn } from '../../../shared/repeat'
 import type { Schedule } from '../../../shared/types'
+import { weekAnchor } from '../../../shared/scheduleWeeks'
 
 export type CalendarView = 'day' | 'week' | 'month'
 
@@ -40,4 +41,21 @@ export function moveCalendar(date: Date, view: CalendarView, direction: number):
 export function calendarOccurrence(schedule: Schedule, day: Date): string | null {
   if (dateKey(day) < schedule.time.slice(0, 10)) return null
   return occurrenceOn(schedule, day)
+}
+
+/** 周待定事项独立分组；日/月视图也按整周相交，避免周中或跨月漏项。 */
+export function pendingWeekGroups(schedules: Schedule[], dates: Date[]): { key: string; end: string; items: Schedule[] }[] {
+  const groups = new Map<string, { key: string; end: string; items: Schedule[] }>()
+  for (const schedule of schedules) {
+    if (schedule.timePrecision !== 'week') continue
+    const anchor = weekAnchor(schedule.time)
+    if (!anchor) continue
+    const key = anchor.slice(0, 10)
+    const end = dateKey(addDays(parseDay(key), 6))
+    if (dates.length && !dates.some(date => dateKey(date) >= key && dateKey(date) <= end)) continue
+    const group = groups.get(key) ?? { key, end, items: [] }
+    group.items.push(schedule)
+    groups.set(key, group)
+  }
+  return [...groups.values()].sort((a, b) => a.key.localeCompare(b.key))
 }

@@ -2,16 +2,17 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, toRaw, watch } from 'vue'
 import type { BlackboardStatus, ParsedScheduleDraft, RepeatType, Schedule, ScheduleTag, TimeBlock } from '@shared/types'
 import { clockTime, resolveLayers, type CalendarLayers } from '@shared/timeBlocks'
-import { GENERAL_TAG_ID, scheduleTag, TAG_COLORS, tagStyle, validateScheduleTags } from '@shared/scheduleTags'
+import { EXAM_TAG_ID, GENERAL_TAG_ID, scheduleTag, TAG_COLORS, tagStyle, validateScheduleTags } from '@shared/scheduleTags'
 import { upcomingOccurrences } from '@shared/repeat'
+import { weekAnchor } from '@shared/scheduleWeeks'
 import { useScheduleTags } from '@renderer/shared/useScheduleTags'
 import TagPicker from '@renderer/shared/TagPicker.vue'
 import TagBadge from '@renderer/shared/TagBadge.vue'
-import { addDays, calendarDays, calendarOccurrence, dateKey, moveCalendar, parseDay, type CalendarView } from '../calendar'
+import { addDays, calendarDays, calendarOccurrence, dateKey, moveCalendar, parseDay, pendingWeekGroups, type CalendarView } from '../calendar'
 import TimePlanner from '../components/TimePlanner.vue'
 import TimetableManager from '../components/TimetableManager.vue'
 
-const props = defineProps<{ refreshKey?: number }>()
+const props = defineProps<{ refreshKey?: number; newExam?: boolean; planDate?: string }>()
 const { tags } = useScheduleTags()
 const items = ref<Schedule[]>([])
 const timeBlocks = ref<TimeBlock[]>([])
@@ -54,6 +55,12 @@ const formTitle = ref('')
 const formTime = ref('')
 const formEndTime = ref('')
 const formAllDay = ref(false)
+const formWeek = ref(false)
+const formWeekDay = ref('')
+const formWeekRange = computed(() => {
+  const anchor = weekAnchor(`${formWeekDay.value}T00:00`)
+  return anchor ? `${anchor.slice(0, 10)} 至 ${dateKey(addDays(parseDay(anchor.slice(0, 10)), 6))}（周一至周日）` : '请选择所在周'
+})
 const formRepeat = ref<RepeatType>('none')
 const formTag = ref(GENERAL_TAG_ID)
 const formCourse = ref('')
@@ -102,6 +109,16 @@ const message = (e: unknown): string => e instanceof Error ? e.message : '操作
 onMounted(() => {
   void reload()
   void readBlackboardStatus()
+  if (props.newExam) {
+    openForm()
+    formTag.value = EXAM_TAG_ID
+    void nextTick(() => composer.value?.scrollIntoView({ block: 'start' }))
+  }
+  if (props.planDate) {
+    view.value = 'day'
+    selectedDay.value = parseDay(props.planDate)
+    showPlans()
+  }
   stopBlackboard = window.api.onPanelBus((msg) => {
     if (msg.type === 'blackboardChanged') void readBlackboardStatus()
     if (msg.type === 'timeBlocksChanged') void reload()
@@ -154,7 +171,16 @@ function openForm(d?: ParsedScheduleDraft | null): void {
   formTime.value = d?.time ?? defaultTime()
   formEndTime.value = d?.endTime ?? ''
   formAllDay.value = d?.allDay ?? false
+  formWeek.value = d?.timePrecision === 'week'
+  formWeekDay.value = formTime.value.slice(0, 10)
   formRepeat.value = 'none'
+}
+function openWeekForm(): void {
+  resetComposer()
+  openForm()
+  formWeek.value = true
+  formWeekDay.value = dateKey(view.value === 'list' ? today.value : selectedDay.value)
+  void nextTick(() => composer.value?.scrollIntoView({ block: 'start' }))
 }
 function toggleComposer(): void {
   if (composerOpen.value) {
@@ -175,9 +201,18 @@ function editSchedule(s: Schedule): void {
   formTime.value = s.time
   formEndTime.value = s.endTime ?? ''
   formAllDay.value = s.allDay ?? false
+  formWeek.value = s.timePrecision === 'week'
+  formWeekDay.value = s.time.slice(0, 10)
   formRepeat.value = s.repeat.type
   formTag.value = scheduleTag(tags.value, s.tagId).id
   void nextTick(() => composer.value?.scrollIntoView({ block: 'start' }))
+}
+function arrangeSchedule(s: Schedule): void {
+  editSchedule(s)
+  formWeek.value = false
+  formAllDay.value = false
+  const day = view.value === 'list' ? today.value : selectedDay.value
+  formTime.value = `${weekAnchor(fmtLocal(day)) === s.time ? dateKey(day) : s.time.slice(0, 10)}T09:00`
 }
 function resetComposer(): void {
   composerOpen.value = false
@@ -188,6 +223,8 @@ function resetComposer(): void {
   formTime.value = ''
   formEndTime.value = ''
   formAllDay.value = false
+  formWeek.value = false
+  formWeekDay.value = ''
   formRepeat.value = 'none'
   formTag.value = GENERAL_TAG_ID
   formCourse.value = ''
@@ -207,21 +244,22 @@ async function saveCourse(): Promise<void> {
 }
 async function saveSchedule(fromDraft = false): Promise<void> {
   const title = fromDraft ? draft.value?.title.trim() : formTitle.value.trim()
-  const rawTime = fromDraft ? draft.value?.time : formTime.value
+  const week = fromDraft ? draft.value?.timePrecision === 'week' : formWeek.value
+  const rawTime = fromDraft ? draft.value?.time : week ? weekAnchor(`${formWeekDay.value}T00:00`) : formTime.value
   if (!title || !rawTime || busy.value) return
   // 全天：只取日期部分（表单里勾选后时刻被忽略），时间段同样失效
-  const allDay = fromDraft ? draft.value?.allDay === true : formAllDay.value
+  const allDay = !week && (fromDraft ? draft.value?.allDay === true : formAllDay.value)
   const time = allDay ? `${rawTime.slice(0, 10)}T00:00` : rawTime
   busy.value = true
   error.value = ''
   try {
-    const type = fromDraft ? 'none' : formRepeat.value
+    const type = fromDraft || week ? 'none' : formRepeat.value
     const previous = editing.value ? toRaw(editing.value) : null
     // 结束时间留空/早于开始时显式置 undefined：编辑旧日程清空时间段要能真正删掉
     const draftEnd = fromDraft ? draft.value?.endTime : formEndTime.value
-    const endTime = !allDay && draftEnd && draftEnd > time ? draftEnd : undefined
+    const endTime = !week && !allDay && draftEnd && draftEnd > time ? draftEnd : undefined
     // 全天不给默认提前提醒；把全天改成定时时若旧偏移为空则回落默认
-    const offsets = allDay
+    const offsets = allDay || week
       ? []
       : previous?.remindOffsets && previous.remindOffsets.length > 0
         ? previous.remindOffsets
@@ -229,11 +267,13 @@ async function saveSchedule(fromDraft = false): Promise<void> {
     await window.api.schedules.upsert({
       ...previous,
       id: previous?.id ?? crypto.randomUUID(), title, time,
+      timePrecision: week ? 'week' : undefined,
       ...(allDay ? { allDay: true } : { allDay: undefined }),
       endTime, tagId: formTag.value,
       remindOffsets: offsets,
       repeat: type === 'weekly' ? { type, byDay: new Date(time).getDay() || 7 } : { type },
-      doneOccurrences: previous?.doneOccurrences ?? [],
+      doneOccurrences: (previous?.doneOccurrences ?? []).map(key =>
+        previous && (week || previous.timePrecision === 'week') && previous.repeat.type === 'none' && key === previous.time ? time : key),
       createdAt: previous?.createdAt ?? Date.now()
     })
     resetComposer()
@@ -305,6 +345,7 @@ const todayKey = computed(() => dateKey(today.value))
 const tomorrowKey = computed(() => dateKey(addDays(today.value, 1)))
 const selectedKey = computed(() => dateKey(selectedDay.value))
 const periodDays = computed(() => view.value === 'list' ? [] : calendarDays(selectedDay.value, view.value))
+const weekGroups = computed(() => pendingWeekGroups(filtered.value, periodDays.value))
 const days = computed(() => periodDays.value.map((date) => {
   const key = dateKey(date)
   const items: ListEntry[] = []
@@ -317,7 +358,7 @@ const days = computed(() => periodDays.value.map((date) => {
 const selectedEntries = computed(() => days.value.find((day) => day.key === selectedKey.value)?.items ?? [])
 const activeLayers = computed(() => resolveLayers(
   layers.value,
-  view.value === 'list' ? filtered.value.length > 0 : periodDays.value.some(day => filtered.value.some(s => calendarOccurrence(s, day))),
+  weekGroups.value.length > 0 || (view.value === 'list' ? filtered.value.length > 0 : periodDays.value.some(day => filtered.value.some(s => calendarOccurrence(s, day)))),
   view.value === 'list' ? listPlans.value.length > 0 : timeBlocks.value.some(block => periodDays.value.some(day => dateKey(day) === block.date))
 ))
 const showScheduleLayer = computed(() => activeLayers.value === 'schedules' || activeLayers.value === 'both')
@@ -419,7 +460,7 @@ const rowTime = (e: ListEntry): string => {
         <div class="actions"><button class="btn quiet" type="button" @click="resetComposer">取消</button><button class="btn primary" type="submit" :disabled="busy">保存课程</button></div>
       </form>
       <div v-if="!editing" class="nl-row">
-        <input ref="naturalInput" v-model="input" class="nl-input" aria-label="自然语言日程" placeholder="明天下午 3 点开会，或上午 10 点到 12 点写周报" @input="draft = null" @keydown.enter="onParse" />
+        <input ref="naturalInput" v-model="input" class="nl-input" aria-label="自然语言日程" placeholder="明天下午 3 点开会，或下周整理资料" @input="draft = null" @keydown.enter="onParse" />
         <button class="btn primary" :disabled="busy || !input.trim()" @click="onParse">{{ busy ? '处理中…' : '解析时间' }}</button>
       </div>
       <div v-if="!editing?.id.startsWith('blackboard:')" class="attribute-field"><span class="field-caption">日程属性</span><TagPicker v-model="formTag" :tags="tags" /></div>
@@ -429,13 +470,19 @@ const rowTime = (e: ListEntry): string => {
       </div>
       <form v-if="showForm && !editing?.id.startsWith('blackboard:')" class="form" @submit.prevent="saveSchedule()">
         <label class="field"><span>日程名称</span><input v-model="formTitle" required maxlength="200" placeholder="要做什么？" /></label>
-        <div class="field-row">
+        <label class="allday"><input v-model="formWeek" type="checkbox" /> 某周待定（先记下来，具体日期和时间以后再安排）</label>
+        <div v-if="formWeek" class="field">
+          <label for="pending-week-day">选择所在周中的任意一天</label>
+          <input id="pending-week-day" v-model="formWeekDay" type="date" required />
+          <span class="hint" aria-live="polite">{{ formWeekRange }}</span>
+        </div>
+        <div v-else class="field-row">
           <label class="field"><span>日期与时间</span><input v-model="formTime" required type="datetime-local" /></label>
           <label class="field"><span>结束时间（可选）</span><input v-model="formEndTime" type="datetime-local" :disabled="formAllDay" /></label>
           <label class="field"><span>重复</span><select v-model="formRepeat"><option value="none">不重复</option><option value="daily">每天</option><option value="weekly">每周</option><option value="weekdays">工作日</option></select></label>
         </div>
-        <label class="allday"><input v-model="formAllDay" type="checkbox" /> 全天（只定日期，不做定时提醒，勾选后忽略上方时刻）</label>
-        <div class="form-footer"><span class="hint">{{ formAllDay ? '全天日程会出现在当日列表和晨间播报里' : '提前 3 小时、1 小时提醒' }}</span><div class="actions"><button class="btn quiet" type="button" @click="resetComposer">取消</button><button class="btn primary" type="submit" :disabled="busy">{{ busy ? '保存中…' : '保存日程' }}</button></div></div>
+        <label v-if="!formWeek" class="allday"><input v-model="formAllDay" type="checkbox" /> 全天（只定日期，不做定时提醒，勾选后忽略上方时刻）</label>
+        <div class="form-footer"><span class="hint">{{ formWeek ? '保存在周待定区，不占时间、不做定时提醒；确定后可编辑安排时间' : formAllDay ? '全天日程会出现在当日列表和晨间播报里' : '提前 3 小时、1 小时提醒' }}</span><div class="actions"><button class="btn quiet" type="button" @click="resetComposer">取消</button><button class="btn primary" type="submit" :disabled="busy">{{ busy ? '保存中…' : '保存日程' }}</button></div></div>
       </form>
     </section>
     <p v-if="error" role="alert" class="error">{{ error }}</p>
@@ -485,8 +532,27 @@ const rowTime = (e: ListEntry): string => {
         </button>
       </div>
     </template>
+    <section v-if="showScheduleLayer" class="pending-weeks card" aria-label="周待定事项">
+      <div class="section-heading">
+        <div><h2>周待定事项</h2><p>先确定哪一周，具体日期和时间以后再安排。</p></div>
+        <button class="btn quiet" @click="openWeekForm">＋ 周待定事项</button>
+      </div>
+      <p v-if="!weekGroups.length" class="hint">{{ view === 'list' ? '还没有周待定事项' : '当前日期范围内没有周待定事项' }}</p>
+      <div v-for="week in weekGroups" :key="week.key" class="group">
+        <h3 class="group-label">{{ longDate.formatRange(parseDay(week.key), parseDay(week.end)) }}<span class="repeat-badge">周内待定</span><span v-if="week.end < todayKey" class="hint">该周已过</span><span class="group-count">{{ week.items.length }} 项</span></h3>
+        <div class="event-list">
+          <div v-for="s in week.items" :key="s.id" class="row" :class="{ done: s.doneOccurrences.includes(s.time) }">
+            <button class="check" :class="{ checked: s.doneOccurrences.includes(s.time) }" :aria-label="`${s.doneOccurrences.includes(s.time) ? '取消完成' : '完成'}：${s.title}`" :aria-pressed="s.doneOccurrences.includes(s.time)" @click="toggleDone({ key: s.id, s, occ: s.time })"><span v-if="s.doneOccurrences.includes(s.time)">✓</span></button>
+            <button class="row-title" title="编辑事项或安排具体时间" @click="editSchedule(s)">{{ s.title }}</button>
+            <TagBadge :tags="tags" :tag-id="s.tagId" />
+            <button class="text-btn" :aria-label="`安排时间：${s.title}`" @click="arrangeSchedule(s)">安排时间</button>
+            <button class="del" :aria-label="`删除：${s.title}`" @click="remove(s)">×</button>
+          </div>
+        </div>
+      </div>
+    </section>
     <TimePlanner ref="planner" :list-mode="view === 'list'" :dates="plannerDates" :selected-day="selectedDay" :schedules="displayedSchedules" :all-schedules="items" :blocks="timeBlocks" :tags="tags" :show-plans="showPlanLayer" @changed="reload" @show-plans="showPlans" @select-day="selectedDay = $event" @edit-schedule="editSchedule" />
-    <div v-if="view === 'list' && !groups.length" class="empty card">
+    <div v-if="view === 'list' && !groups.length && !(showScheduleLayer && weekGroups.length)" class="empty card">
       <p>目前没有符合筛选条件的安排</p>
       <button v-if="filter !== 'all'" class="text-btn" @click="filter = 'all'">查看全部日程</button>
     </div>
@@ -536,6 +602,10 @@ h2 { margin: 0; font-size: 14px; font-weight: 600; }
 .card { background: var(--panel-card); border: 1px solid var(--panel-card-border); border-radius: 12px; }
 .composer, .tag-manager { padding: 16px; display: flex; flex-direction: column; gap: 14px; }
 .composer { scroll-margin-top: 64px; }
+.pending-weeks { padding: 16px; display: flex; flex-direction: column; gap: 14px; }
+.pending-weeks .section-heading { flex-wrap: wrap; }
+.pending-weeks .event-list { border: 1px solid var(--panel-divider); border-radius: 8px; }
+.pending-weeks h3, .pending-weeks > p { margin: 0; }
 .nl-row, .actions, .field-row { display: flex; align-items: center; gap: 10px; }
 .header-actions { flex-wrap: wrap; justify-content: flex-end; }
 .blackboard-form { display: flex; align-items: flex-end; flex-wrap: wrap; gap: 10px; }
@@ -559,7 +629,7 @@ button:focus-visible { outline: 2px solid var(--ui-accent, #527dba); outline-off
 .form { display: flex; flex-direction: column; gap: 15px; border-top: 1px solid var(--panel-divider); padding-top: 16px; }
 .course-form .actions { justify-content: flex-end; }
 .field { min-width: 0; display: flex; flex-direction: column; gap: 7px; flex: 1; }
-.field > span { font-size: 11px; color: var(--panel-muted); }
+.field > span, .field > label { font-size: 11px; color: var(--panel-muted); }
 .hint { font-size: 11px; color: var(--panel-muted); }
 .preview { display: flex; justify-content: space-between; align-items: center; gap: 14px; border-top: 1px solid var(--panel-divider); padding-top: 16px; }
 .preview strong { font-size: 13px; font-weight: 600; }

@@ -93,6 +93,7 @@ export function upcomingRecurring(items: Schedule[]): string[] {
   const out: string[] = []
   const seen = new Set<string>()
   for (const s of items) {
+    if (s.timePrecision === 'week') continue
     const m = s.time.match(OCC_TIME_RE)
     if (!m) continue
     const hm = m[1]
@@ -117,6 +118,7 @@ export function upcomingOneOffs(items: Schedule[], now: Date): string[] {
   const endMs = now.getTime() + 7 * 86_400_000
   const hits: { at: string; text: string }[] = []
   for (const s of items) {
+    if (s.timePrecision === 'week') continue
     if (s.repeat.type !== 'none') continue
     if (!OCC_TIME_RE.test(s.time)) continue
     const t = Date.parse(s.time)

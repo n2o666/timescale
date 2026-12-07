@@ -149,6 +149,11 @@ async function onBubbleAction(key: string): Promise<void> {
     window.api.openPanel()
     return
   }
+  if (key === 'exam-detail') {
+    pendingReminder = null
+    window.api.openPanel('exams')
+    return
+  }
   const r = pendingReminder
   if (key === 'detail' || !r) {
     pendingReminder = null
@@ -274,15 +279,16 @@ async function saveQuickAdd(): Promise<void> {
       title: p.title,
       tagId: quickAddTag.value,
       time: p.time,
+      timePrecision: p.timePrecision,
       ...(p.allDay ? { allDay: true } : {}),
       ...(p.endTime ? { endTime: p.endTime } : {}),
-      remindOffsets: p.allDay ? [] : [180, 60],
+      remindOffsets: p.allDay || p.timePrecision === 'week' ? [] : [180, 60],
       repeat: { type: 'none' },
       doneOccurrences: [],
       createdAt: Date.now()
     })
     closeQuickAdd()
-    showBubble(p.allDay ? `好啦~ ${p.timeText ?? ''}` : `好啦~ ${p.timeText ?? p.time.replace('T', ' ')} 提醒你`)
+    showBubble(p.allDay || p.timePrecision === 'week' ? `好啦~ ${p.timeText ?? ''}` : `好啦~ ${p.timeText ?? p.time.replace('T', ' ')} 提醒你`)
   } catch {
     quickAddError.value = '没保存成功，请再试一次'
   } finally {
@@ -476,6 +482,12 @@ onMounted(() => {
           { key: 'detail', label: '详情' }
         ]
       )
+      flashPose('alert', 1600)
+    } else if (msg.type === 'examReminder') {
+      pendingReminder = null
+      const lines = msg.lines.slice(0, 2)
+      if (msg.lines.length > lines.length) lines.push(`另有 ${msg.lines.length - lines.length} 条考试提醒`)
+      showBubble(lines.join('\n'), 45000, [{ key: 'exam-detail', label: '查看考试' }])
       flashPose('alert', 1600)
     } else if (msg.type === 'settingsChanged') {
       void reloadPetSettings()

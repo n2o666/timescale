@@ -6,13 +6,14 @@ import { useScheduleTags } from '@renderer/shared/useScheduleTags'
 import TagPicker from '@renderer/shared/TagPicker.vue'
 
 // 页签 → 视图组件（二期各视图由对应模块填充）
-const TABS = ['今日', '日程', '计划', '皮肤', '设置'] as const
+const TABS = ['今日', '日程', '考试', '计划', '皮肤', '设置'] as const
 type Tab = (typeof TABS)[number]
 
 /** 侧栏图标：主页面（今日）用实心感更强的符号，与次要页区分 */
 const TAB_ICONS: Record<Tab, string> = {
   今日: 'M3 10 12 3l9 7v10a1 1 0 0 1-1 1h-5v-7H9v7H4a1 1 0 0 1-1-1Z',
   日程: 'M8 2v4m8-4v4M3 10h18M5 4h14a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2Z',
+  考试: 'M7 3h10a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2Zm2 5h6m-6 4h6m-6 4h3',
   计划: 'm3 6 2 2 4-4m3 2h9M3 13l2 2 4-4m3 2h9M3 20l2 2 4-4m3 2h9',
   皮肤: 'm12 3 3 6 6 3-6 3-3 6-3-6-6-3 6-3Z',
   设置: 'M4 6h16M4 12h16M4 18h16M8 3v6m8 0v6m-6 0v6'
@@ -21,6 +22,7 @@ const TAB_ICONS: Record<Tab, string> = {
 const VIEWS: Record<Tab, ReturnType<typeof defineAsyncComponent>> = {
   今日: defineAsyncComponent(() => import('./views/TodayView.vue')),
   日程: defineAsyncComponent(() => import('./views/SchedulesView.vue')),
+  考试: defineAsyncComponent(() => import('./views/ExamsView.vue')),
   计划: defineAsyncComponent(() => import('./views/PlansView.vue')),
   皮肤: defineAsyncComponent(() => import('./views/SkinsView.vue')),
   设置: defineAsyncComponent(() => import('./views/SettingsView.vue'))
@@ -28,6 +30,30 @@ const VIEWS: Record<Tab, ReturnType<typeof defineAsyncComponent>> = {
 
 const active = ref(0)
 const current = computed(() => VIEWS[TABS[active.value]])
+const content = ref<HTMLElement | null>(null)
+const newExam = ref(false)
+const planDate = ref('')
+const reviewFocusKey = ref(0)
+
+function selectTab(tab: Tab): void {
+  newExam.value = false
+  planDate.value = ''
+  reviewFocusKey.value = 0
+  active.value = TABS.indexOf(tab)
+  if (tab === '考试') content.value?.scrollTo(0, 0)
+}
+function openReviewPlan(date: string): void {
+  selectTab('日程')
+  planDate.value = date
+}
+function openExamComposer(): void {
+  selectTab('日程')
+  newExam.value = true
+}
+function showReviewFocus(): void {
+  selectTab('今日')
+  reviewFocusKey.value++
+}
 
 // ---- 全局快速录入条：所有页签常驻；保存成功后切到「今日」并触发它刷新 ----
 const quickText = ref('')
@@ -89,10 +115,11 @@ async function submitQuick(): Promise<void> {
         title: draft.title,
         tagId: quickTag.value,
         time: draft.time,
+        timePrecision: draft.timePrecision,
         ...(draft.allDay ? { allDay: true } : {}),
         ...(draft.endTime ? { endTime: draft.endTime } : {}),
         // 全天日程不定时提醒：不带默认提前提醒偏移
-        remindOffsets: draft.allDay ? [] : [180, 60],
+        remindOffsets: draft.allDay || draft.timePrecision === 'week' ? [] : [180, 60],
         repeat: { type: 'none' },
         doneOccurrences: [],
         createdAt: Date.now()
@@ -101,10 +128,10 @@ async function submitQuick(): Promise<void> {
       showQuickFeedback('err', '没保存上，再试一次')
       return
     }
-    showQuickFeedback('ok', draft.allDay ? `✓ ${draft.timeText ?? draft.time}` : `✓ ${draft.timeText ?? draft.time} 提醒你`)
+    showQuickFeedback('ok', draft.allDay || draft.timePrecision === 'week' ? `✓ ${draft.timeText ?? draft.time}` : `✓ ${draft.timeText ?? draft.time} 提醒你`)
     quickText.value = ''
     quickTag.value = GENERAL_TAG_ID
-    active.value = 0
+    active.value = draft.timePrecision === 'week' ? 1 : 0
     refreshKey.value++
     } finally { quickSaving.value = false }
 }
@@ -138,6 +165,8 @@ onMounted(async () => {
         .catch(() => {})
     } else if (msg.type === 'schedulesChanged') {
       refreshKey.value++
+    } else if (msg.type === 'showExams') {
+      selectTab('考试')
     } else if (msg.type === 'pomodoroShowPanel') {
       active.value = 0
       focusTimerKey.value++
@@ -193,11 +222,11 @@ function toggleMaximize(): void {
     <div id="focus-host"></div>
     <div class="body">
       <nav class="sidebar">
-        <button v-for="(t, i) in TABS" :key="t" class="tab" :class="{ active: i === active }" :aria-current="i === active ? 'page' : undefined" @click="active = i">
+        <button v-for="(t, i) in TABS" :key="t" class="tab" :class="{ active: i === active }" :aria-current="i === active ? 'page' : undefined" @click="selectTab(t)">
           <svg class="tab-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path :d="TAB_ICONS[t]" /></svg>{{ t }}
         </button>
       </nav>
-      <main class="content">
+      <main ref="content" class="content">
         <div class="quickbar">
           <input
             ref="quickInput"
@@ -212,7 +241,9 @@ function toggleMaximize(): void {
           <button class="quick-save" :disabled="quickSaving || !quickText.trim()" @click="submitQuick">{{ quickSaving ? '保存中…' : '添加' }}</button>
           <span v-if="quickFeedback" class="quick-feedback" :class="quickFeedback.kind" role="status">{{ quickFeedback.text }}</span>
         </div>
-        <component :is="current" :refresh-key="refreshKey" v-bind="active === 0 ? { focusTimerKey } : {}" />
+        <component :is="current" :refresh-key="refreshKey"
+          v-bind="active === 0 ? { focusTimerKey, reviewFocusKey } : TABS[active] === '日程' ? { newExam, planDate } : {}"
+          @open-exams="selectTab('考试')" @new-exam="openExamComposer" @show-plan="openReviewPlan" @show-focus="showReviewFocus" />
       </main>
     </div>
   </div>

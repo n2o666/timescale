@@ -17,7 +17,8 @@ import { mkdirSync, readFileSync, writeFileSync } from 'fs'
 import { join } from 'path'
 import { type PetBusMessage } from '@shared/ipc'
 import type { PlanSnapshot, Schedule } from '@shared/types'
-import { openPanel } from '../ipc'
+import { examReminderCandidates, isExam } from '@shared/exams'
+import { openExams, openPanel } from '../ipc'
 import { sendPet } from '../bus'
 import { listSchedules, upsertSchedule } from '../schedules/store'
 import { loadSettings } from '../store/settings'
@@ -41,9 +42,11 @@ interface FiredFile {
 /** 冒泡已发出、等系统通知兜底的条目（内存态，重启即失——重启后冒泡本身会补发） */
 interface PendingNotify {
   scheduleId: string
+  occurrence: string
   title: string
   timeText: string
   sentAt: number
+  exam: boolean
 }
 
 let timer: NodeJS.Timeout | null = null
@@ -89,9 +92,9 @@ export function pausedRemainingMinutes(now: number = Date.now()): number {
 
 // ---------- 系统通知兜底 ----------
 
-/** occurrenceKey → 待兜底条目；非空时托盘显示 ⏰ */
+/** 日程及提醒阶段 → 待兜底条目；非空时托盘显示 ⏰ */
 const pending = new Map<string, PendingNotify>()
-/** 已兜底过系统通知的 occurrence（同一 occurrence 只兜底一次，进程内有效） */
+/** 同一提醒阶段只兜底一次，进程内有效。 */
 const notifiedFallback = new Set<string>()
 
 /** 托盘据此显示/恢复 ⏰ 标题 */
@@ -158,6 +161,7 @@ const pad = (n: number): string => String(n).padStart(2, '0')
 
 /** base 当天该日程的发生时刻键 'YYYY-MM-DDTHH:mm'；不该发生则 null */
 function todayOccurrence(s: Schedule, base: Date): string | null {
+  if (s.timePrecision === 'week') return null
   if (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(s.time)) return null
   const hh = s.time.slice(11, 13)
   const mm = s.time.slice(14, 16)
@@ -202,17 +206,27 @@ export function inDnd(now: Date): boolean {
 
 function sendReminder(s: Schedule, occ: string): void {
   const timeText = occ.replace('T', ' ')
-  sendPet({ type: 'reminder', title: s.title, timeText, scheduleId: s.id, occurrenceKey: occ } satisfies PetBusMessage)
+  const exam = isExam(s)
+  const title = exam && s.exam?.room ? `${s.title} · ${s.exam.room}` : s.title
+  sendPet({ type: 'reminder', title, timeText: exam ? occ.slice(11) : timeText, scheduleId: s.id, occurrenceKey: occ } satisfies PetBusMessage)
+  pushReminder(`⏰ 提醒：${title}`, `${timeText} 快到点了，别忘记～`)
+  queueFallback(`${s.id}|${occ}`, { scheduleId: s.id, occurrence: occ, title, timeText, exam, sentAt: Date.now() })
+}
+
+function pushReminder(title: string, text: string): void {
   // 微信推送：提前提醒触发的这一刻就推（人到不到电脑前都能提前收到）。
   // 勿扰时段只管本机冒泡不打扰，手机推送照发；托盘「暂停提醒」是用户明确要安静，全部跳过。
   const wechat = loadSettings().reminder.wechat
   if (wechat && wechat.channel !== 'off' && !isPaused()) {
-    void sendWechat(`⏰ 提醒：${s.title}`, `${timeText} 快到点了，别忘记～`).catch(() => {})
+    void sendWechat(title, text).catch(() => {})
   }
+}
+
+function queueFallback(key: string, item: PendingNotify): void {
   // 记入兜底待办（勿扰/暂停路径不会走到这里）；notifyFallbackMinutes=0 表示关闭兜底
   const minutes = loadSettings().reminder.notifyFallbackMinutes ?? 5
-  if (minutes > 0 && !notifiedFallback.has(occ)) {
-    pending.set(occ, { scheduleId: s.id, title: s.title, timeText, sentAt: Date.now() })
+  if (minutes > 0 && !notifiedFallback.has(key)) {
+    pending.set(key, item)
   }
 }
 
@@ -223,21 +237,21 @@ function checkPendingFallback(now: Date): void {
     pending.clear()
     return
   }
-  for (const [occ, p] of [...pending]) {
-    if (notifiedFallback.has(occ)) {
-      pending.delete(occ)
+  for (const [key, p] of pending) {
+    if (notifiedFallback.has(key)) {
+      pending.delete(key)
       continue
     }
     if (now.getTime() - p.sentAt < minutes * 60_000) continue
     const s = listSchedules().find((x) => x.id === p.scheduleId)
-    if (!s || s.doneOccurrences.includes(occ)) {
-      pending.delete(occ) // 已完成或日程已删：不弹也不兜底
+    if (!s || s.doneOccurrences.includes(p.occurrence) || (p.exam && (!isExam(s) || todayOccurrence(s, new Date(p.occurrence)) !== p.occurrence))) {
+      pending.delete(key) // 已完成或日程已删：不弹也不兜底
       continue
     }
-    notifiedFallback.add(occ)
-    pending.delete(occ)
-    const notice = new Notification({ title: 'timescale', body: `${p.timeText} ${p.title}` })
-    notice.on('click', () => openPanel())
+    notifiedFallback.add(key)
+    pending.delete(key)
+    const notice = new Notification({ title: 'timescale', body: [p.timeText, p.title].filter(Boolean).join(' ') })
+    notice.on('click', () => p.exam ? openExams() : openPanel())
     notice.show()
   }
 }
@@ -359,7 +373,22 @@ function tick(): void {
   if (isPaused()) return
   const now = new Date()
   const dnd = inDnd(now)
+  const examLines: string[] = []
   for (const s of listSchedules()) {
+    for (const reminder of examReminderCandidates(s, now)) {
+      const { occurrence, kind, at, until } = reminder
+      const timestamp = now.getTime()
+      const key = `${s.id}|${occurrence}|exam-${kind}`
+      if (!(timestamp >= at && timestamp <= at + CATCHUP_MS && timestamp < until) || isFired(key)) continue
+      markFired(key)
+      if (dnd) continue
+      const title = `${kind === 'prepare' ? '考前准备' : '该出发了'} · ${s.title}`
+      const details = [s.allDay ? '时间待定' : occurrence.slice(11), s.exam?.room,
+        kind === 'prepare' && s.exam?.supplies ? `带上${s.exam.supplies}` : ''].filter(Boolean).join(' · ')
+      examLines.push(`${title}\n${details}`)
+      pushReminder(title, `${occurrence.slice(0, 10)} · ${details}`)
+      queueFallback(key, { scheduleId: s.id, occurrence, title: `${title} · ${details}`, timeText: '', exam: true, sentAt: timestamp })
+    }
     // 全天日程只定日期不定钟点：不参与定时提醒（出现在晨报与今日列表即可），也不受贪睡影响
     if (s.allDay) continue
     const occ = todayOccurrence(s, now)
@@ -399,6 +428,7 @@ function tick(): void {
       }
     }
   }
+  if (examLines.length) sendPet({ type: 'examReminder', lines: examLines })
   checkPendingFallback(now)
   void morningBriefing(now).catch(() => {}) // 晨间播报不受勿扰限制（这是「开始一天」的主动播报，不是打扰）
   void weeklyReport(now).catch(() => {}) // 周日周报（微信生态闭环）

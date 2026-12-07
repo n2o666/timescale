@@ -19,6 +19,9 @@ export const IPC = {
   SchedulesParse: 'schedules:parse',
   SchedulesList: 'schedules:list',
   SchedulesUpsert: 'schedules:upsert',
+  SchedulesUpdateExam: 'schedules:update-exam',
+  SchedulesPreviewTisExams: 'schedules:preview-tis-exams',
+  SchedulesImportTisExams: 'schedules:import-tis-exams',
   SchedulesDelete: 'schedules:delete',
   SchedulesToggleDone: 'schedules:toggle-done',
   TimeBlocksList: 'time-blocks:list',
@@ -85,6 +88,7 @@ type PomodoroMessage = {
 export type PetBusMessage =
   | { type: 'bubble'; text: string; duration?: number }
   | { type: 'reminder'; title: string; timeText: string; scheduleId: string; occurrenceKey: string }
+  | { type: 'examReminder'; lines: string[] }
   | { type: 'morningBriefing'; scheduleCount: number; planCount: number; lines: string[] }
   | { type: 'plansUpdated'; text: string }
   | { type: 'settingsChanged' }
@@ -96,6 +100,7 @@ export type PetBusMessage =
 /** PanelBus 消息 union（→ 面板窗） */
 export type PanelBusMessage =
   | { type: 'schedulesChanged' }
+  | { type: 'showExams' }
   | { type: 'pomodoroBackground' }
   | { type: 'pomodoroShowPanel' }
   | { type: 'timeBlocksChanged' }

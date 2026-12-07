@@ -1,27 +1,14 @@
-import { app, BrowserWindow, session } from 'electron'
-import { randomUUID } from 'node:crypto'
+import { app, type BrowserWindow } from 'electron'
 import { mkdtemp, rmdir, unlink } from 'node:fs/promises'
 import { extname, join } from 'node:path'
 
-const TIS = 'https://tis.sustech.edu.cn'
-const CAS = 'https://cas.sustech.edu.cn'
-const origin = (url: string): string | undefined => URL.canParse(url) ? new URL(url).origin : undefined
-const schoolPage = (url: string): boolean => [TIS, CAS].includes(origin(url) ?? '')
+import { createTisWindow, origin, TIS } from './tisWindow'
 
 export async function importTisDownload<T>(
   parent: BrowserWindow, maxBytes: number, read: (path: string, name: string) => Promise<T>
 ): Promise<T | null> {
-  const login = session.fromPartition(`tis-${randomUUID()}`)
-  login.setPermissionRequestHandler((_contents, _permission, answer) => answer(false))
-  login.setPermissionCheckHandler(() => false)
-  const webPreferences: Electron.WebPreferences = { session: login, sandbox: true, contextIsolation: true, nodeIntegration: false }
-  const win = new BrowserWindow({
-    parent, width: 1060, height: 740, autoHideMenuBar: true,
-    title: '南科大 TIS · 登录后前往课表并导出 XLSX', webPreferences
-  })
+  const { win, login, contents, dispose } = createTisWindow(parent, '南科大 TIS · 登录后前往课表并导出 XLSX')
   return new Promise((resolve, reject) => {
-    const contents = new Set<Electron.WebContents>()
-    const popups = new Set<BrowserWindow>()
     let done = false
     let transferring = false
     let activeItem: Electron.DownloadItem | undefined
@@ -35,26 +22,11 @@ export async function importTisDownload<T>(
       parent.removeListener('closed', cancel)
       activeItem?.cancel()
       if (!transferring && folder) void rmdir(folder).catch(() => {})
-      for (const popup of popups) if (!popup.isDestroyed()) popup.destroy()
-      if (!win.isDestroyed()) win.destroy()
-      void login.clearStorageData().catch(() => {})
+      dispose()
       if (error) reject(error)
       else resolve(result)
     }
     const cancel = (): void => finish()
-    function restrict(window: BrowserWindow): void {
-      const page = window.webContents
-      contents.add(page)
-      window.on('page-title-updated', event => event.preventDefault())
-      window.on('closed', () => { contents.delete(page); popups.delete(window) })
-      page.on('will-navigate', (event, url) => { if (!schoolPage(url)) event.preventDefault() })
-      page.on('will-redirect', (event, url, _sameDocument, mainFrame) => { if (mainFrame && !schoolPage(url)) event.preventDefault() })
-      page.setWindowOpenHandler(({ url }) => schoolPage(url) || url === 'about:blank'
-        ? { action: 'allow', overrideBrowserWindowOptions: { parent: win, autoHideMenuBar: true, webPreferences } }
-        : { action: 'deny' })
-      page.on('did-create-window', popup => { popups.add(popup); restrict(popup) })
-    }
-
     function download(event: Electron.Event, item: Electron.DownloadItem, source: Electron.WebContents): void {
       const urls = item.getURLChain()
       if (!contents.has(source) || transferring || !urls.length || !urls.every(url => origin(url) === TIS)) {
@@ -91,7 +63,6 @@ export async function importTisDownload<T>(
       })
     }
 
-    restrict(win)
     win.once('closed', cancel)
     parent.once('closed', cancel)
     // 每次登录会话都只驻留内存；下载到应用数据内独立目录并在解析后清理。

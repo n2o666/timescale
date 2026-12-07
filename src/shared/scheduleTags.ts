@@ -1,11 +1,12 @@
 import type { ScheduleTag } from './types'
 
 export const GENERAL_TAG_ID = 'general'
+export const EXAM_TAG_ID = 'exam'
 export const HOMEWORK_TAG: ScheduleTag = { id: 'homework-ddl', name: '作业 DDL', color: '#FFF1CE' }
 export const DEFAULT_SCHEDULE_TAGS: ScheduleTag[] = [
   { id: GENERAL_TAG_ID, name: '普通日程', color: '#EAEFF2' },
   { id: 'meeting', name: '会议', color: '#E3ECFC' },
-  { id: 'exam', name: '考试', color: '#FCE8DF' }
+  { id: EXAM_TAG_ID, name: '考试', color: '#FCE8DF' }
 ]
 export const TAG_COLORS = ['#EAEFF2', '#E3ECFC', '#FCE8DF', '#E5F1E9', '#EFE6F8', '#FFF1CE', '#F8E3ED', '#DFF1F2']
 
