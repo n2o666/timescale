@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, toRaw, watch } from 'vue'
-import type { Schedule, ScheduleTag, TimeBlock } from '@shared/types'
-import { adjustBlock, BLOCK_COLORS, clockTime, firstFreeSlot, occupiedMinutes, overlaps, validateTimeBlock, type MinuteRange } from '@shared/timeBlocks'
+import type { Schedule, ScheduleTag, TimeBlock, TimeBlockPreset } from '@shared/types'
+import { adjustBlock, BLOCK_COLORS, clockTime, firstFreeSlot, getTimeBlockPresets, occupiedMinutes, overlaps, validateTimeBlock, type MinuteRange } from '@shared/timeBlocks'
 import { scheduleTag, tagStyle } from '@shared/scheduleTags'
 import { addDays, calendarOccurrence, dateKey, parseDay } from '../calendar'
 import { layoutTimeline, scheduleSegments } from '../timePlanning'
@@ -13,16 +13,14 @@ const props = defineProps<{
 const emit = defineEmits<{ changed: []; 'show-plans': []; 'select-day': [day: Date]; 'edit-schedule': [schedule: Schedule] }>()
 const HOUR_HEIGHT = 64
 const DAY_HEIGHT = HOUR_HEIGHT * 24
-const presets = [
-  { title: '专注学习', duration: 60, color: BLOCK_COLORS[0] },
-  { title: '阅读', duration: 60, color: BLOCK_COLORS[1] },
-  { title: '课程复习', duration: 60, color: BLOCK_COLORS[2] },
-  { title: '练习', duration: 60, color: BLOCK_COLORS[3] },
-  { title: '项目工作', duration: 60, color: BLOCK_COLORS[4] },
-  { title: '技能学习', duration: 60, color: BLOCK_COLORS[0] },
-  { title: '户外运动', duration: 90, color: BLOCK_COLORS[1] },
-  { title: '体能训练', duration: 60, color: BLOCK_COLORS[3] }
-]
+const presets = ref(getTimeBlockPresets())
+const presetsReady = ref(false)
+const presetDialog = ref<HTMLDialogElement | null>(null)
+const presetTitleInput = ref<HTMLInputElement | null>(null)
+const presetDraft = ref<TimeBlockPreset | null>(null)
+const presetSaving = ref(false)
+const presetError = ref('')
+let stopSettings: (() => void) | undefined
 const scroller = ref<HTMLElement | null>(null)
 const dialog = ref<HTMLDialogElement | null>(null)
 const titleInput = ref<HTMLInputElement | null>(null)
@@ -75,10 +73,53 @@ const blockStyle = (b: TimeBlock): Record<string, string> => ({ '--block-color':
 watch(scroller, node => { if (node) node.scrollTop = 8 * HOUR_HEIGHT })
 onMounted(() => {
   ticker = setInterval(() => { now.value = new Date() }, 60000)
+  void loadPresets()
+  stopSettings = window.api.onPanelBus(msg => { if (msg.type === 'settingsChanged') void loadPresets() })
 })
 watch(() => props.dates.map(dateKey).join(','), () => { cancelGesture(); tooltip.value = null })
 watch(() => [props.listMode, props.showPlans], () => { cancelGesture(); tooltip.value = null })
-onBeforeUnmount(() => { cancelGesture(); clearInterval(ticker) })
+onBeforeUnmount(() => { cancelGesture(); clearInterval(ticker); stopSettings?.() })
+
+async function loadPresets(): Promise<void> {
+  try {
+    presets.value = getTimeBlockPresets((await window.api.settings.get()).timeBlockPresets)
+    presetsReady.value = true
+  } catch { presetError.value = '无法读取计划模板，请重试。' }
+}
+async function openPresets(): Promise<void> {
+  presetDraft.value = null
+  presetError.value = ''
+  if (!presetsReady.value) await loadPresets()
+  presetDialog.value?.showModal()
+}
+function editPreset(preset?: TimeBlockPreset): void {
+  presetDraft.value = preset ? { ...preset } : { id: crypto.randomUUID(), title: '', duration: 60, color: BLOCK_COLORS[0] }
+  presetError.value = ''
+  void nextTick(() => presetTitleInput.value?.focus())
+}
+async function persistPresets(next: TimeBlockPreset[]): Promise<boolean> {
+  if (presetSaving.value || !presetsReady.value) return false
+  presetSaving.value = true
+  presetError.value = ''
+  try {
+    const settings = await window.api.settings.set({ timeBlockPresets: next.map(preset => ({ ...preset })) })
+    presets.value = getTimeBlockPresets(settings.timeBlockPresets)
+    return true
+  } catch (reason) {
+    presetError.value = reason instanceof Error ? reason.message.replace(/^Error invoking remote method '[^']+': Error: /, '') : '模板保存失败，请重试。'
+    return false
+  } finally { presetSaving.value = false }
+}
+async function savePreset(): Promise<void> {
+  const draft = presetDraft.value
+  if (!draft) return
+  const next = presets.value.some(preset => preset.id === draft.id)
+    ? presets.value.map(preset => preset.id === draft.id ? draft : preset) : [...presets.value, draft]
+  if (await persistPresets(next)) presetDraft.value = null
+}
+async function deletePreset(preset: TimeBlockPreset): Promise<void> {
+  if (await persistPresets(presets.value.filter(item => item.id !== preset.id)) && presetDraft.value?.id === preset.id) presetDraft.value = null
+}
 
 async function persist(after: TimeBlock | null, before: TimeBlock | null, text: string, recordUndo = true): Promise<boolean> {
   if (saving.value) return false
@@ -111,7 +152,7 @@ function makeBlock(date: string, start: number, duration = 60, title = '自由�
 function availableStart(duration: number): number | null {
   return firstFreeSlot([...scheduleSegments(props.allSchedules, props.selectedDay), ...blocksOn(selectedKey.value).map(rangeOf)], duration)
 }
-async function addPreset(preset: typeof presets[number]): Promise<void> {
+async function addPreset(preset: TimeBlockPreset): Promise<void> {
   const start = availableStart(preset.duration)
   if (start === null) { error.value = '09:00–22:00 没有足够的连续空档，可将模板拖到时间轴上自由安排。'; return }
   emit('show-plans')
@@ -255,22 +296,22 @@ async function blockKey(event: KeyboardEvent, block: TimeBlock): Promise<void> {
   const after = { ...toRaw(block), date, startMinute: range.start, endMinute: range.end }
   if (await persist(after, block, `已调整为 ${timeRange(after)}`)) emit('select-day', parseDay(date))
 }
-function dragPreset(event: DragEvent, index: number): void {
+function dragPreset(event: DragEvent, preset: TimeBlockPreset): void {
   if (!event.dataTransfer || saving.value) { event.preventDefault(); return }
-  event.dataTransfer.setData('application/x-desktop-agent-plan', String(index))
+  event.dataTransfer.setData('application/x-desktop-agent-plan', preset.id)
   event.dataTransfer.effectAllowed = 'copy'
-  // 拖动时浏览器禁止读取 dataTransfer 的值；本地索引只用于落点预览。
-  draggingPreset = index
+  // 拖动时浏览器禁止读取 dataTransfer 的值，使用本地模板计算落点。
+  draggingPreset = { ...preset }
   emit('show-plans')
 }
-let draggingPreset: number | null = null
+let draggingPreset: TimeBlockPreset | null = null
 function dragOver(event: DragEvent): void {
   if (draggingPreset === null || !event.dataTransfer?.types.includes('application/x-desktop-agent-plan')) return
   const point = pointAt(event.clientX, event.clientY)
   if (!point) return
   event.preventDefault()
   event.dataTransfer.dropEffect = 'copy'
-  const preset = presets[draggingPreset]
+  const preset = draggingPreset
   const start = Math.min(1440 - preset.duration, point.minute)
   dropPreview.value = { date: point.date, start, end: start + preset.duration, color: preset.color, title: preset.title }
   if (scroller.value) {
@@ -282,11 +323,11 @@ function dragOver(event: DragEvent): void {
 function endPreset(): void { draggingPreset = null; dropPreview.value = null }
 async function dropPreset(event: DragEvent): Promise<void> {
   event.preventDefault()
-  const index = Number(event.dataTransfer?.getData('application/x-desktop-agent-plan'))
+  const preset = draggingPreset
+  const id = event.dataTransfer?.getData('application/x-desktop-agent-plan')
   const target = dropPreview.value
   endPreset()
-  if (!target || !presets[index] || saving.value) return
-  const preset = presets[index]
+  if (!target || !preset || preset.id !== id || saving.value) return
   await persist(makeBlock(target.date, target.start, preset.duration, preset.title, preset.color), null, '已放置计划')
 }
 function createAt(event: MouseEvent): void {
@@ -304,8 +345,9 @@ function createAt(event: MouseEvent): void {
       <div class="toolbar"><button class="btn" :disabled="!undo || saving" @click="undoLast">撤销</button><button class="btn" @click="scrollToMinute(now.getHours() * 60 + now.getMinutes())">当前时刻</button><button class="btn primary" :disabled="saving" @click="openEditor()">＋ 计划</button></div>
     </div>
     <div class="preset-bar" aria-label="可拖动的计划模板">
-      <span class="hint">拖入时间轴，或点击放入空档</span>
-      <button v-for="(preset, index) in presets" :key="preset.title" class="preset" :style="{ '--block-color': preset.color }" :draggable="!saving" :disabled="saving" @dragstart="dragPreset($event, index)" @dragend="endPreset" @click="addPreset(preset)">{{ preset.title }} <span>{{ preset.duration }} 分钟</span></button>
+      <button type="button" class="btn" @click="openPresets">管理模板</button>
+      <span v-if="presets.length" class="hint">拖入时间轴，或点击放入空档</span>
+      <button v-for="preset in presets" :key="preset.id" class="preset" :style="{ '--block-color': preset.color }" :draggable="!saving" :disabled="saving" @dragstart="dragPreset($event, preset)" @dragend="endPreset" @click="addPreset(preset)">{{ preset.title }} <span>{{ preset.duration }} 分钟</span></button>
     </div>
     <p class="help">拖动移动 · 上下边缘调时长 · 双击写备注 · 悬停看详情 · 空白处双击新建 · 15 分钟吸附</p>
     <div ref="scroller" class="timeline-scroll" :class="{ dragging: preview }" @scroll="tooltip = null" @dragover="dragOver" @drop="dropPreset" @dragleave="dropPreview = null" @keydown.ctrl.z.prevent="undoLast">
@@ -359,6 +401,26 @@ function createAt(event: MouseEvent): void {
         <div class="dialog-actions"><template v-if="blocks.some(b => b.id === editor?.id)"><button class="btn danger" type="button" :disabled="saving" @click="deleteBlock(editor)">删除</button><button class="btn" type="button" :disabled="saving" @click="duplicateBlock">复制到空档</button></template><span /><button class="btn" type="button" :disabled="saving" @click="closeEditor">取消</button><button class="btn primary" type="submit" :disabled="saving">{{ saving ? '保存中…' : '保存计划' }}</button></div>
       </form>
     </dialog>
+    <dialog ref="presetDialog" class="plan-dialog" aria-labelledby="preset-dialog-title" @cancel.prevent="!presetSaving && presetDialog?.close()">
+      <div class="dialog-heading"><h2 id="preset-dialog-title">管理计划模板</h2><button type="button" class="close" :disabled="presetSaving" aria-label="关闭模板管理" @click="presetDialog?.close()">×</button></div>
+      <ul v-if="presets.length" class="preset-list">
+        <li v-for="preset in presets" :key="preset.id">
+          <span class="preset-color" :style="{ background: preset.color }" aria-hidden="true" />
+          <span class="preset-name">{{ preset.title }} <small>{{ preset.duration }} 分钟</small></span>
+          <button type="button" class="btn" :disabled="presetSaving || !presetsReady" :aria-label="`编辑模板 ${preset.title}`" @click="editPreset(preset)">编辑</button>
+          <button type="button" class="btn danger" :disabled="presetSaving || !presetsReady" :aria-label="`删除模板 ${preset.title}`" @click="deletePreset(preset)">删除</button>
+        </li>
+      </ul>
+      <p v-else class="hint">暂无计划模板。</p>
+      <button v-if="!presetDraft" type="button" class="btn primary" :disabled="presetSaving || !presetsReady || presets.length >= 50" @click="editPreset()">＋ 新增模板</button>
+      <form v-else class="preset-form" @submit.prevent="savePreset">
+        <label>模板名称<input ref="presetTitleInput" v-model.trim="presetDraft.title" maxlength="100" required /></label>
+        <div class="form-row"><label>时长（分钟）<input v-model.number="presetDraft.duration" type="number" min="15" max="1440" step="1" required /></label>
+          <label>颜色<input v-model="presetDraft.color" type="color" /></label></div>
+        <div class="dialog-actions"><span /><button class="btn" type="button" :disabled="presetSaving" @click="presetDraft = null">取消</button><button class="btn primary" type="submit" :disabled="presetSaving">保存模板</button></div>
+      </form>
+      <p v-if="presetError" class="error" role="alert">{{ presetError }}</p>
+    </dialog>
   </section>
 </template>
 
@@ -371,6 +433,13 @@ h2 { margin: 0; font-size: 14px; }
 .preset-bar { padding: 0 16px 8px; }
 .preset { color: var(--panel-fg); background: color-mix(in srgb, var(--block-color) 18%, transparent); border: 1px solid color-mix(in srgb, var(--block-color) 55%, transparent); border-radius: 7px; padding: 6px 10px; font: inherit; font-size: 12px; cursor: grab; }
 .preset span { opacity: .7; font-size: 10px; margin-left: 5px; }
+.preset-list { list-style: none; margin: 10px 0; padding: 0; max-height: min(42vh, 360px); overflow-y: auto; }
+.preset-list li { display: flex; align-items: center; gap: 7px; padding: 5px 0; border-bottom: 1px solid var(--panel-divider); }
+.preset-color { width: 9px; height: 9px; flex: none; border-radius: 50%; }
+.preset-name { flex: 1; min-width: 0; font-size: 12px; overflow-wrap: anywhere; }
+.preset-name small { color: var(--panel-muted); white-space: nowrap; }
+.preset-form { margin-block: 12px 4px; }
+.preset-form input[type='color'] { min-height: 36px; padding: 3px; }
 .hint, .help { font-size: 11px; color: var(--panel-muted); line-height: 1.6; }
 .help { margin: 0; padding: 0 16px 10px; }
 .btn { font: inherit; font-size: 12px; color: var(--panel-fg); background: var(--panel-input-bg); border: 1px solid var(--panel-input-border); border-radius: 8px; padding: 6px 10px; cursor: pointer; }

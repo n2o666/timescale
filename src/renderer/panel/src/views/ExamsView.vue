@@ -2,7 +2,7 @@
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { EMPTY_EXAM, EXAM_WINDOW_DAYS, examMinutesText, examOccurrences, examSlotText, isExam, validExamDate, type ExamOccurrence } from '@shared/exams'
 import { BLOCK_COLORS, clockTime } from '@shared/timeBlocks'
-import type { ExamDetails, ExamTask, ExamTiming, Schedule, TimeBlock, TisExamPreview } from '@shared/types'
+import type { ExamDetails, ExamTask, ExamTiming, Schedule, TimeBlock, TisExamAction, TisExamPreview } from '@shared/types'
 import { addDays, dateKey, parseDay } from '../calendar'
 import { findExamReviewSlot } from '../timePlanning'
 
@@ -18,6 +18,8 @@ const feedback = ref('')
 const busy = ref(false)
 const selectedId = ref('')
 const selectedTime = ref('')
+const confirmDelete = ref(false)
+const deleteStatus = ref('')
 const detailsHeading = ref<HTMLElement | null>(null)
 const draft = ref<Omit<ExamDetails, 'tasks'>>({ ...EMPTY_EXAM })
 const timing = ref<ExamTiming>({ date: '', start: '', endTime: '' })
@@ -25,6 +27,10 @@ const taskTitle = ref('')
 const tisPreview = ref<TisExamPreview | null>(null)
 const tisMonday = ref('')
 const tisTerm = computed(() => tisPreview.value?.terms.find(term => term.firstMonday === tisMonday.value))
+const tisSelection = ref<number[]>([])
+const tisActions: Record<TisExamAction, string> = { add: '新考试', update: '更新已有考试', unchanged: '已在看板', ambiguous: '匹配不明确', deleted: '已删除' }
+const canImport = (action?: TisExamAction): boolean => action === 'add' || action === 'update'
+watch(tisTerm, term => { tisSelection.value = term?.entries.flatMap((entry, index) => canImport(entry.action) ? [index] : []) ?? [] })
 const tisProcessing = ref(false)
 const tisError = ref('')
 const tisStatus = ref('')
@@ -35,6 +41,10 @@ const today = computed(() => exams.value.filter(entry => entry.days === 0))
 const later = computed(() => exams.value.filter(entry => entry.days >= EXAM_WINDOW_DAYS))
 const undated = computed(() => schedules.value.filter(item => isExam(item) && item.timePrecision === 'week' &&
   !item.doneOccurrences.includes(item.time) && dateKey(addDays(parseDay(item.time.slice(0, 10)), 6)) >= dateKey(now.value)))
+const archived = computed(() => {
+  const displayed = new Set([...exams.value.map(entry => entry.schedule.id), ...undated.value.map(item => item.id)])
+  return schedules.value.filter(item => isExam(item) && !displayed.has(item.id)).sort((a, b) => b.time.localeCompare(a.time))
+})
 const dates = computed(() => {
   const groups = new Map<string, ExamOccurrence[]>()
   for (const entry of exams.value) {
@@ -58,7 +68,7 @@ async function importTis(confirm = false): Promise<void> {
   tisStatus.value = ''
   try {
     if (confirm) {
-      const result = await window.api.schedules.importTisExams(tisMonday.value)
+      const result = await window.api.schedules.importTisExams(tisMonday.value, [...tisSelection.value])
       tisPreview.value = null
       tisStatus.value = `已导入 ${result.added} 场，更新 ${result.updated} 场，${result.unchanged} 场无变化。${result.skipped ? ` 有 ${result.skipped} 场无法唯一匹配，已跳过。` : ''}`
     } else {
@@ -112,11 +122,25 @@ async function openDetails(schedule: Schedule, time = schedule.time): Promise<vo
   timing.value = { date: schedule.timePrecision ? '' : schedule.time.slice(0, 10),
     start: schedule.allDay || schedule.timePrecision ? '' : schedule.time.slice(11), endTime: schedule.endTime ?? '' }
   taskTitle.value = ''
+  confirmDelete.value = false
+  deleteStatus.value = ''
   actionError.value = ''
   feedback.value = ''
   await nextTick()
   detailsHeading.value?.focus({ preventScroll: true })
   detailsHeading.value?.scrollIntoView({ block: 'start' })
+}
+
+function deleteExam(): void {
+  const item = selected.value
+  if (!item || !confirmDelete.value) return
+  void run(async () => {
+    await window.api.schedules.remove(item.id)
+    schedules.value = schedules.value.filter(schedule => schedule.id !== item.id)
+    confirmDelete.value = false
+    selectedId.value = ''
+    deleteStatus.value = `已删除「${item.title}」`
+  })
 }
 
 function changeDate(event: Event): void {
@@ -202,6 +226,7 @@ function startReview(task: ExamTask): void {
         <button type="button" class="primary" @click="emit('new-exam')">＋ 新增考试</button>
       </div>
     </header>
+    <p v-if="deleteStatus" class="muted" role="status">{{ deleteStatus }}</p>
     <p v-if="tisError" class="error" role="alert">{{ tisError }}</p>
     <p v-if="tisStatus" class="muted" role="status">{{ tisStatus }}</p>
     <section v-if="tisPreview && tisTerm" class="exam-details" aria-labelledby="tis-preview-title">
@@ -216,13 +241,18 @@ function startReview(task: ExamTask): void {
       </label>
       <p class="muted">TIS 页面可能省略年份，请核对跨年的日期。</p>
       <ul class="exam-rows tis-rows">
-        <li v-for="entry in tisTerm.entries" :key="`${entry.courseCode}|${entry.kind}|${entry.time}|${entry.endTime}`">
-          <strong>{{ entry.title }}</strong> <span class="muted">{{ entry.courseCode }} · {{ entry.kind }}</span>
-          <span class="exam-time">{{ entry.time.replace('T', ' ') }}–{{ entry.endTime.slice(11) }}<template v-if="entry.room"> · {{ entry.room }}</template></span>
+        <li v-for="(entry, index) in tisTerm.entries" :key="`${entry.courseCode}|${entry.kind}|${entry.time}`">
+          <label class="tis-choice">
+            <input v-model="tisSelection" type="checkbox" :value="index" :disabled="tisProcessing || !canImport(entry.action)">
+            <span><strong>{{ entry.title }}</strong> <span class="muted">{{ entry.courseCode }} · {{ entry.kind }}</span>
+              <span class="exam-time">{{ entry.time.replace('T', ' ') }}–{{ entry.endTime.slice(11) }}<template v-if="entry.room"> · {{ entry.room }}</template></span>
+            </span>
+            <span v-if="entry.action" class="muted entry-action">{{ tisActions[entry.action] }}</span>
+          </label>
         </li>
       </ul>
       <p v-if="tisPreview.skipped" class="muted" role="status">{{ tisPreview.skipped }} 行缺少完整日期、无法匹配同一学期或与其他行重复。</p>
-      <div><button type="button" class="primary" :disabled="tisProcessing" @click="importTis(true)">确认导入 {{ tisTerm.entries.length }} 场</button></div>
+      <div><button type="button" class="primary" :disabled="tisProcessing || !tisSelection.length" @click="importTis(true)">确认导入 {{ tisSelection.length }} 场</button></div>
     </section>
     <p v-if="loadError" class="error" role="alert">{{ loadError }} <button @click="load">重试</button></p>
     <p v-else-if="loading" class="muted" role="status">正在读取考试…</p>
@@ -246,7 +276,17 @@ function startReview(task: ExamTask): void {
     <section v-if="selected" class="exam-details" aria-labelledby="exam-detail-title">
       <div class="section-head">
         <h2 id="exam-detail-title" ref="detailsHeading" tabindex="-1">{{ selected.title }}</h2>
-        <button type="button" :disabled="busy" @click="selectedId = ''">收起</button>
+        <div class="header-actions">
+          <button type="button" class="error" :disabled="busy" @click="confirmDelete = true">删除考试</button>
+          <button type="button" :disabled="busy" @click="selectedId = ''">收起</button>
+        </div>
+      </div>
+      <div v-if="confirmDelete" class="delete-exam">
+        <p>删除后将移除{{ selected.repeat.type === 'none' ? '这场考试' : '整组重复考试' }}及其考试详情和备考清单。</p>
+        <div class="header-actions">
+          <button type="button" :disabled="busy" @click="confirmDelete = false">取消</button>
+          <button type="button" class="error" :disabled="busy" @click="deleteExam">确认删除</button>
+        </div>
       </div>
       <form class="details-form" @submit.prevent="saveDetails">
         <p v-if="selected.tisExam" class="muted wide">TIS · {{ selected.tisExam.courseCode }} · {{ selected.tisExam.kind }}</p>
@@ -327,6 +367,16 @@ function startReview(task: ExamTask): void {
         </li>
       </ul>
     </section>
+    <details v-if="archived.length" class="archived-exams">
+      <summary>已结束或已完成的考试 · {{ archived.length }} 场</summary>
+      <ul class="exam-rows">
+        <li v-for="item in archived" :key="item.id">
+          <button type="button" class="exam-row" :disabled="busy" @click="openDetails(item)">
+            <span class="exam-time">{{ item.time.slice(0, 10) }}</span><strong>{{ item.title }}</strong>
+          </button>
+        </li>
+      </ul>
+    </details>
   </div>
 </template>
 
@@ -368,6 +418,11 @@ label.toggle { display: flex; align-items: center; gap: 6px; }
 .tis-rows { max-height: 350px; overflow-y: auto; overflow-wrap: anywhere; }
 .tis-rows li { padding: 6px 0; border-bottom: 1px solid var(--panel-divider); }
 .tis-rows .exam-time { display: block; }
+.tis-choice { display: flex; gap: 8px; align-items: start; }
+.tis-choice input { flex: none; width: auto; accent-color: var(--panel-accent); }
+.entry-action { margin-inline-start: auto; text-align: end; }
+.delete-exam { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; color: var(--panel-danger-text); font-size: 13px; }
+.archived-exams summary { cursor: pointer; margin-block-end: 8px; color: var(--panel-muted); font-size: 13px; }
 .term-picker { display: flex; align-items: center; gap: 8px; font-size: 13px; }
 .term-picker select { background: var(--panel-input-bg); color: var(--panel-fg); border: 1px solid var(--panel-input-border); border-radius: 7px; padding: 5px 8px; }
 .task-row { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 12px; padding: 7px 0 0; border-top: 1px solid var(--panel-divider); }

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { mergeTisExams, parseTisExams } from '../src/main/schedules/tisExams'
+import { mergeTisExams, parseTisExams, planTisExams, tisExamKey } from '../src/main/schedules/tisExams'
 import { EMPTY_EXAM } from '../src/shared/exams'
 import type { Schedule, TisExamEntry } from '../src/shared/types'
 
@@ -44,7 +44,7 @@ describe('TIS 考试导入', () => {
     expect(refreshed.result).toEqual({ added: 0, updated: 1, unchanged: 2, skipped: 0 })
     expect(refreshed.items[0]).toMatchObject({ id: 'manual', title: manual.title, time: later.time, remindOffsets: [35], exam: { seat: '18', room: later.room, tasks: manual.exam!.tasks } })
     expect(mergeTisExams(refreshed.items, firstMonday, [later], +now).result.unchanged).toBe(1)
-    expect(mergeTisExams(refreshed.items, '2027-09-06', [entry], +now).result.added).toBe(1)
+    expect(mergeTisExams(refreshed.items, '2027-09-06', [{ ...entry, time: '2027-12-26T16:30', endTime: '2027-12-26T18:30' }], +now).result.added).toBe(1)
   })
 
   it('同课程同考试类型有多场且无法确定具体哪场时不覆盖也不重复添加', () => {
@@ -54,5 +54,28 @@ describe('TIS 考试导入', () => {
     const refresh = mergeTisExams(previous.items, firstMonday, [examAt('2026-12-28'), examAt('2026-12-29')], +now)
     expect(refresh.result).toEqual({ added: 0, updated: 0, unchanged: 0, skipped: 2 })
     expect(refresh.items).toEqual(previous.items)
+  })
+
+  it('同一 TIS 开考时间跨预览学期能复用，已删除的日期不会重新创建', () => {
+    const entry = parseTisExams(rows, now).terms[0].entries[0]
+    const imported = mergeTisExams([], firstMonday, [entry], +now).items[0]
+    expect(planTisExams([imported], '2026-08-31', [entry]).map(plan => plan.action)).toEqual(['unchanged'])
+    expect(planTisExams([imported], firstMonday, [{ ...entry, kind: '02/期末' }])[0].action).toBe('unchanged')
+    expect(planTisExams([{ ...imported, time: '2026-12-26T16:00' }], '2026-08-31', [entry])[0].action).toBe('update')
+    const key = tisExamKey(imported.tisExam!, imported.tisExam!.time!)
+    expect(planTisExams([], firstMonday, [entry], [key])[0].action).toBe('deleted')
+    expect(mergeTisExams([], firstMonday, [entry], +now, [key]).items).toEqual([])
+    expect(planTisExams([imported], firstMonday, [entry], [key])[0].action).toBe('unchanged')
+  })
+
+  it('并入时间重叠且标题明确的手动考试，只保存已勾选的场次', () => {
+    const { entries } = parseTisExams(rows, now).terms[0]
+    const manual: Schedule = { id: 'manual', title: '合成课程甲（期末）', tagId: 'exam', time: '2026-12-26T16:00', endTime: '2026-12-26T18:00',
+      remindOffsets: [35], repeat: { type: 'none' }, doneOccurrences: [], createdAt: 1 }
+    expect(planTisExams([manual], firstMonday, entries).map(plan => plan.action)).toEqual(['update', 'add', 'add'])
+    const saved = mergeTisExams([manual], firstMonday, entries, +now, [], new Set([0, 2]))
+    expect(saved.items.map(item => item.tisExam?.courseCode)).toEqual(['DEMO101', 'DEMO103'])
+    expect(saved.items[0].remindOffsets).toEqual([35])
+    expect(planTisExams([manual, { ...manual, id: 'duplicate' }], firstMonday, entries)[0].action).toBe('ambiguous')
   })
 })

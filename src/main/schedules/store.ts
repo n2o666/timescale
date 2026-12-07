@@ -13,7 +13,7 @@ import { restoreLatest } from '../store/backup'
 import type { BlackboardCalendarEntry } from './blackboardCalendar'
 import { blackboardTitle, ignoredAssignmentKeys, mergeBlackboardSchedules } from './blackboardSchedules'
 import type { Timetable } from './timetable'
-import { mergeTisExams } from './tisExams'
+import { mergeTisExams, planTisExams, tisExamKey } from './tisExams'
 
 interface ScheduleFile {
   version: 1
@@ -21,6 +21,7 @@ interface ScheduleFile {
   timeBlocks?: TimeBlock[]
   timetables?: Timetable[]
   ignoredBlackboardIds?: string[]
+  ignoredTisExamKeys?: string[]
 }
 
 let cache: ScheduleFile | null = null
@@ -42,7 +43,8 @@ function parse(raw: string): ScheduleFile {
       try { return [validateTimeBlock(block)] } catch { return [] }
     }) : [],
     timetables: Array.isArray(parsed.timetables) ? parsed.timetables.filter(table => table && typeof table.id === 'string' && typeof table.name === 'string' && Array.isArray(table.courses)) : [],
-    ignoredBlackboardIds: Array.isArray(parsed.ignoredBlackboardIds) ? parsed.ignoredBlackboardIds : undefined
+    ignoredBlackboardIds: Array.isArray(parsed.ignoredBlackboardIds) ? parsed.ignoredBlackboardIds : undefined,
+    ignoredTisExamKeys: Array.isArray(parsed.ignoredTisExamKeys) ? parsed.ignoredTisExamKeys.filter(key => typeof key === 'string') : undefined
   }
 }
 
@@ -79,9 +81,14 @@ export function listSchedules(): Schedule[] {
   return load().items
 }
 
-export function saveTisExams(firstMonday: string, entries: TisExamEntry[]): TisExamImportResult {
+export function previewTisExams(firstMonday: string, entries: TisExamEntry[]): TisExamEntry[] {
   const store = load()
-  const { items, result } = mergeTisExams(store.items, firstMonday, entries, Date.now())
+  return planTisExams(store.items, firstMonday, entries, store.ignoredTisExamKeys).map(({ entry, action }) => ({ ...entry, action }))
+}
+
+export function saveTisExams(firstMonday: string, entries: TisExamEntry[], selected?: ReadonlySet<number>): TisExamImportResult {
+  const store = load()
+  const { items, result } = mergeTisExams(store.items, firstMonday, entries, Date.now(), store.ignoredTisExamKeys, selected)
   if (result.added || result.updated) save({ ...store, items })
   return result
 }
@@ -141,7 +148,10 @@ export function removeSchedule(id: string): void {
   const ignoredBlackboardIds = id.startsWith('blackboard:')
     ? [...new Set([...(store.ignoredBlackboardIds ?? []), ...ignoredAssignmentKeys(removed)])]
     : store.ignoredBlackboardIds
-  save({ ...store, items, ignoredBlackboardIds })
+  const ignoredTisExamKeys = removed.tisExam
+    ? [...new Set([...(store.ignoredTisExamKeys ?? []), tisExamKey(removed.tisExam, removed.tisExam.time ?? removed.time)])]
+    : store.ignoredTisExamKeys
+  save({ ...store, items, ignoredBlackboardIds, ignoredTisExamKeys })
 }
 
 export function syncBlackboardSchedules(entries: BlackboardCalendarEntry[], tagId: string, today: string): number {

@@ -1,10 +1,43 @@
-import type { TimeBlock } from './types'
+import type { TimeBlock, TimeBlockPreset } from './types'
 
 export type CalendarLayers = 'auto' | 'schedules' | 'plans' | 'both' | 'none'
 export interface MinuteRange { start: number; end: number }
 export const MIN_BLOCK_MINUTES = 15
 export const SNAP_MINUTES = 15
 export const BLOCK_COLORS = ['#6B96C5', '#82AD98', '#B092C8', '#CFAB66', '#C98596']
+
+const DEFAULT_PRESETS: TimeBlockPreset[] = [
+  { id: 'focus-study', title: '专注学习', duration: 60, color: BLOCK_COLORS[0] },
+  { id: 'reading', title: '阅读', duration: 60, color: BLOCK_COLORS[1] },
+  { id: 'review', title: '课程复习', duration: 60, color: BLOCK_COLORS[2] },
+  { id: 'practice', title: '练习', duration: 60, color: BLOCK_COLORS[3] },
+  { id: 'project-work', title: '项目工作', duration: 60, color: BLOCK_COLORS[4] },
+  { id: 'skill-learning', title: '技能学习', duration: 60, color: BLOCK_COLORS[0] },
+  { id: 'outdoor-activity', title: '户外运动', duration: 90, color: BLOCK_COLORS[1] },
+  { id: 'fitness', title: '体能训练', duration: 60, color: BLOCK_COLORS[3] }
+]
+
+export function validateTimeBlockPresets(raw: unknown): TimeBlockPreset[] {
+  if (!Array.isArray(raw) || raw.length > 50) throw new Error('最多保存 50 个计划模板')
+  const ids = new Set<string>()
+  return raw.map((value: unknown) => {
+    if (!value || typeof value !== 'object') throw new Error('模板格式不正确')
+    const { id, title, duration, color } = value as Partial<TimeBlockPreset>
+    if (typeof id !== 'string' || !/^[\w-]{1,80}$/.test(id) || ids.has(id)) throw new Error('模板标识无效或重复')
+    if (typeof title !== 'string' || !title.trim() || title.trim().length > 100) throw new Error('模板名称需为 1–100 个字符')
+    if (typeof duration !== 'number' || !Number.isInteger(duration) || duration < MIN_BLOCK_MINUTES || duration > 1440) throw new Error('模板时长需为 15–1440 分钟')
+    if (typeof color !== 'string' || !/^#[\da-fA-F]{6}$/.test(color)) throw new Error('请选择有效颜色')
+    ids.add(id)
+    return { id, title: title.trim(), duration, color }
+  })
+}
+
+export function getTimeBlockPresets(raw?: unknown): TimeBlockPreset[] {
+  if (raw !== undefined) {
+    try { return validateTimeBlockPresets(raw) } catch { /* 旧设置或导入数据无效时用默认模板。 */ }
+  }
+  return DEFAULT_PRESETS.map(preset => ({ ...preset }))
+}
 
 export function validateTimeBlock(raw: unknown): TimeBlock {
   if (!raw || typeof raw !== 'object') throw new Error('计划格式不正确')

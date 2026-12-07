@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { EMPTY_EXAM, isExam } from '../../shared/exams'
 import { EXAM_TAG_ID } from '../../shared/scheduleTags'
-import type { Schedule, TisExamEntry, TisExamImportResult, TisExamPreview, TisExamSource } from '../../shared/types'
+import type { Schedule, TisExamAction, TisExamEntry, TisExamImportResult, TisExamPreview, TisExamSource } from '../../shared/types'
 
 const DAY = 86_400_000
 const WEEKDAYS = '一二三四五六日'
@@ -37,9 +37,9 @@ export function parseTisExams(rows: unknown[], now = new Date()): TisExamPreview
       const monday = +date - ((week - 1) * 7 + day) * DAY
       const dateText = dateKey(+date)
       const entry = { courseCode, title, kind, time: `${dateText}T${start}`, endTime: `${dateText}T${end}`, room }
-      const identity = JSON.stringify([courseCode, kind, week, day, start, end])
+      const identity = tisExamKey(entry, entry.time)
       const entries = bySemester.get(monday) ?? new Map<string, TisExamEntry>()
-      entries.set(identity, entry)
+      if (room || !entries.has(identity)) entries.set(identity, entry)
       bySemester.set(monday, entries)
     }
   }
@@ -51,57 +51,88 @@ export function parseTisExams(rows: unknown[], now = new Date()): TisExamPreview
   return { terms, skipped: rows.length - size }
 }
 
-const groupKey = (entry: Pick<TisExamSource, 'courseCode' | 'kind'>): string => JSON.stringify([entry.courseCode, entry.kind])
+const normalizedKind = (kind: string): string => clean(kind).replace(/\s/g, '').replace(/^\d+[/.\-]/, '').replace(/^(期中|期末)(?:考试|考)$/, '$1')
+const groupKey = (entry: Pick<TisExamSource, 'courseCode' | 'kind'>): string =>
+  JSON.stringify([clean(entry.courseCode).toUpperCase(), normalizedKind(entry.kind)])
+export const tisExamKey = (entry: Pick<TisExamSource, 'courseCode' | 'kind'>, time: string): string => JSON.stringify([groupKey(entry), time])
 const comparableTitle = (text: string, kind: string): string => {
-  const title = courseName(text).replace(/\s+/g, '')
-  return title.endsWith(kind) ? title.slice(0, -kind.length) : title.replace(/考试$/, '')
+  const title = courseName(text).replace(/[\s()[\]【】·:：]/g, '')
+  const label = normalizedKind(kind)
+  for (const marker of [label && `${label}考试`, label && `${label}考`, label, '考试']) {
+    if (!marker) continue
+    if (marker !== '考试' && title.startsWith(marker) && title.length > marker.length) return title.slice(marker.length).replace(/考试$/, '')
+    if (title.endsWith(marker) && title.length > marker.length) return title.slice(0, -marker.length)
+  }
+  return title
 }
 
-export function mergeTisExams(previous: Schedule[], firstMonday: string, entries: TisExamEntry[], now: number): { items: Schedule[]; result: TisExamImportResult } {
+function sameManualSlot(item: Schedule, entry: TisExamEntry): boolean {
+  if (item.time.slice(0, 10) !== entry.time.slice(0, 10)) return false
+  return Boolean(item.allDay || item.time === entry.time ||
+    (item.endTime && item.time < entry.endTime && entry.time < item.endTime))
+}
+
+export function planTisExams(previous: Schedule[], firstMonday: string, entries: TisExamEntry[], ignoredKeys: string[] = []):
+  { entry: TisExamEntry; action: TisExamAction; previous?: Schedule }[] {
+  const linked = previous.filter((item): item is Schedule & { tisExam: TisExamSource } => Boolean(item.tisExam))
+  const ignored = new Set(ignoredKeys)
+  const used = new Set<string>()
+  const plans = entries.map(entry => ({ entry, action: 'add' as TisExamAction, previous: undefined as Schedule | undefined }))
+  const assign = (plan: typeof plans[number], old: Schedule): void => {
+    used.add(old.id)
+    plan.previous = old
+    const entry = plan.entry
+    const room = entry.room || old.exam?.room || ''
+    plan.action = old.tisExam && old.tagId === EXAM_TAG_ID && old.time === entry.time && old.endTime === entry.endTime &&
+      !old.allDay && !old.timePrecision && old.exam?.room === room ? 'unchanged' : 'update'
+  }
+  for (const plan of plans) {
+    const key = tisExamKey(plan.entry, plan.entry.time)
+    const exact = linked.filter(item => tisExamKey(item.tisExam, item.tisExam.time ?? item.time) === key)
+    if (exact.length > 1 || (exact[0] && used.has(exact[0].id))) plan.action = 'ambiguous'
+    else if (exact[0]) assign(plan, exact[0])
+    else if (ignored.has(key)) plan.action = 'deleted'
+  }
+  const unmatched = plans.filter(plan => plan.action === 'add')
+  const pendingCounts = new Map<string, number>()
+  for (const { entry } of unmatched) pendingCounts.set(groupKey(entry), (pendingCounts.get(groupKey(entry)) ?? 0) + 1)
+  const manualMatches = unmatched.map(({ entry }) => previous.filter(item => {
+    if (item.tisExam || !isExam(item) || item.repeat.type !== 'none' || !sameManualSlot(item, entry)) return false
+    const title = comparableTitle(item.title, entry.kind)
+    return title === comparableTitle(entry.title, entry.kind) || title.toUpperCase() === entry.courseCode
+  }))
+  for (const [index, plan] of unmatched.entries()) {
+    const key = groupKey(plan.entry)
+    const sources = linked.filter(item => !used.has(item.id) && item.tisExam.firstMonday === firstMonday && groupKey(item.tisExam) === key)
+    if (sources.length) {
+      if (sources.length === 1 && pendingCounts.get(key) === 1) assign(plan, sources[0])
+      else plan.action = 'ambiguous'
+      continue
+    }
+    const manual = manualMatches[index]
+    if (manual.length !== 1) {
+      if (manual.length > 1) plan.action = 'ambiguous'
+    } else if (manualMatches.filter(matches => matches.some(item => item.id === manual[0].id)).length > 1) {
+      plan.action = 'ambiguous'
+    } else assign(plan, manual[0])
+  }
+  return plans
+}
+
+export function mergeTisExams(previous: Schedule[], firstMonday: string, entries: TisExamEntry[], now: number, ignoredKeys: string[] = [], selected?: ReadonlySet<number>):
+  { items: Schedule[]; result: TisExamImportResult } {
   const items = [...previous]
   const result = { added: 0, updated: 0, unchanged: 0, skipped: 0 }
-  const linked = previous.filter(item => item.tisExam?.firstMonday === firstMonday)
-  const used = new Set<string>()
-  const matches = new Map<TisExamEntry, Schedule>()
-  for (const entry of entries) {
-    const exact = linked.find(item => !used.has(item.id) && groupKey(item.tisExam!) === groupKey(entry) && item.time === entry.time)
-    if (exact) {
-      matches.set(entry, exact)
-      used.add(exact.id)
-    }
-  }
-  const unmatched = entries.filter(entry => !matches.has(entry))
-  for (const entry of entries) {
-    const key = groupKey(entry)
-    let old = matches.get(entry)
-    if (!old) {
-      const sources = linked.filter(item => !used.has(item.id) && groupKey(item.tisExam!) === key)
-      if (sources.length) {
-        if (sources.length !== 1 || unmatched.filter(item => groupKey(item) === key).length !== 1) {
-          result.skipped++
-          continue
-        }
-        old = sources[0]
-      } else {
-        const manual = previous.filter(item => !used.has(item.id) && !item.tisExam && isExam(item) && item.repeat.type === 'none' &&
-          (item.time === entry.time || (item.allDay && item.time.slice(0, 10) === entry.time.slice(0, 10))) &&
-          comparableTitle(item.title, entry.kind) === comparableTitle(entry.title, entry.kind))
-        if (manual.length > 1) { result.skipped++; continue }
-        old = manual[0]
-      }
-    }
+  for (const [index, { entry, action, previous: old }] of planTisExams(previous, firstMonday, entries, ignoredKeys).entries()) {
+    if (selected && !selected.has(index)) continue
+    if (action === 'unchanged') { result.unchanged++; continue }
+    if (action === 'ambiguous' || action === 'deleted') { result.skipped++; continue }
     const room = entry.room || old?.exam?.room || ''
-    const tisExam = { firstMonday, courseCode: entry.courseCode, kind: entry.kind }
+    const tisExam = { firstMonday, courseCode: entry.courseCode, kind: entry.kind, time: entry.time }
     if (!old) {
       items.push({ id: randomUUID(), title: entry.title, tagId: EXAM_TAG_ID, time: entry.time, endTime: entry.endTime, tisExam,
         exam: { ...EMPTY_EXAM, room }, remindOffsets: [180, 60], repeat: { type: 'none' }, doneOccurrences: [], createdAt: now })
       result.added++
-      continue
-    }
-    used.add(old.id)
-    if (old.tisExam && old.tagId === EXAM_TAG_ID && old.time === entry.time && old.endTime === entry.endTime &&
-        !old.allDay && !old.timePrecision && old.exam?.room === room) {
-      result.unchanged++
       continue
     }
     const moved = old.time !== entry.time

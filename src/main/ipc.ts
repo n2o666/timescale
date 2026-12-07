@@ -7,6 +7,7 @@ import { IPC, type PanelBusMessage, type PetBusMessage } from '@shared/ipc'
 import { defaultPetPosition, mergePetSettings } from '@shared/petSettings'
 import type { AppSettings } from '@shared/types'
 import { validateScheduleTags } from '@shared/scheduleTags'
+import { validateTimeBlockPresets } from '@shared/timeBlocks'
 import { applyAutostart } from './autostart'
 import { refreshPlans, restartPlansWatcher } from './plans'
 import { loadSettings, saveSettings } from './store/settings'
@@ -159,6 +160,7 @@ export function registerIpc(): void {
       ...cur,
       ...patch,
       scheduleTags: patch.scheduleTags === undefined ? cur.scheduleTags : validateScheduleTags(patch.scheduleTags),
+      timeBlockPresets: patch.timeBlockPresets === undefined ? cur.timeBlockPresets : validateTimeBlockPresets(patch.timeBlockPresets),
       pet: mergePetSettings(cur.pet, patch.pet),
       reminder: {
         ...cur.reminder,

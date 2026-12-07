@@ -85,7 +85,10 @@ export interface TisExamSource {
   firstMonday: string
   courseCode: string
   kind: string
+  time?: string
 }
+
+export type TisExamAction = 'add' | 'update' | 'unchanged' | 'ambiguous' | 'deleted'
 
 export interface TisExamEntry {
   courseCode: string
@@ -94,6 +97,7 @@ export interface TisExamEntry {
   time: string
   endTime: string
   room: string
+  action?: TisExamAction
 }
 
 export interface TisExamPreview {
@@ -169,6 +173,13 @@ export interface TimeBlock {
   createdAt: number
 }
 
+export interface TimeBlockPreset {
+  id: string
+  title: string
+  duration: number
+  color: string
+}
+
 export interface ParsedScheduleDraft {
   ok: boolean
   title: string
@@ -226,6 +237,7 @@ export type ThemeMode = 'light' | 'dark' | 'auto'
  */
 export interface AppSettings {
   version: 1
+  timeBlockPresets?: TimeBlockPreset[]
   pet: {
     scale: number
     /** 桌宠窗口位置记忆；缺省则放右下角 */
@@ -335,7 +347,7 @@ export interface PetApi {
     upsert(s: Schedule): Promise<void>
     updateExam(id: string, details: Partial<ExamDetails>, timing?: ExamTiming): Promise<Schedule>
     previewTisExams(): Promise<TisExamPreview | null>
-    importTisExams(firstMonday: string): Promise<TisExamImportResult>
+    importTisExams(firstMonday: string, selected?: number[]): Promise<TisExamImportResult>
     remove(id: string): Promise<void>
     /** 返回该次完成后的 done 状态 */
     toggleDone(id: string, occurrenceKey: string): Promise<boolean>

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { adjustBlock, firstFreeSlot, occupiedMinutes, overlaps, resolveLayers, validateTimeBlock } from '../src/shared/timeBlocks'
+import { adjustBlock, firstFreeSlot, getTimeBlockPresets, occupiedMinutes, overlaps, resolveLayers, validateTimeBlock, validateTimeBlockPresets } from '../src/shared/timeBlocks'
 import { layoutRanges, layoutTimeline, scheduleSegments } from '../src/renderer/panel/src/timePlanning'
 import { parseDay } from '../src/renderer/panel/src/calendar'
 import type { Schedule, TimeBlock } from '../src/shared/types'
@@ -8,6 +8,17 @@ const block: TimeBlock = { id: 'sample', title: '阅读', date: '2030-12-08', st
 const schedule: Schedule = { id: 'meeting', title: '讨论', time: '2030-12-08T23:30', endTime: '2030-12-09T01:00', repeat: { type: 'none' }, remindOffsets: [], doneOccurrences: [], createdAt: 0 }
 
 describe('自由时间计划', () => {
+  it('旧设置提供默认模板，删除全部模板后保留空列表，并校验自定义模板', () => {
+    const original = getTimeBlockPresets()
+    expect(original.length).toBeGreaterThan(0)
+    expect(getTimeBlockPresets([])).toEqual([])
+    const custom = { id: 'custom-preset', title: ' 自定义阅读 ', duration: 35, color: '#aa3399' }
+    expect(getTimeBlockPresets([custom])).toEqual([{ ...custom, title: '自定义阅读' }])
+    expect(() => validateTimeBlockPresets([custom, custom])).toThrow()
+    expect(() => validateTimeBlockPresets([{ ...custom, duration: 5 }])).toThrow()
+    expect(getTimeBlockPresets([{ ...custom, color: 'red' }])).toEqual(original)
+  })
+
   it('校验真实日期、范围、备注和颜色；接受精确分钟及当天 24:00', () => {
     expect(validateTimeBlock({ ...block, title: ' 阅读 ', startMinute: 541, endMinute: 1440, extra: '丢弃' })).toEqual({ ...block, startMinute: 541, endMinute: 1440 })
     for (const patch of [

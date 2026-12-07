@@ -4,6 +4,7 @@ import { join } from 'path'
 import { DEFAULT_WORKSPACES } from '@shared/constants'
 import type { AppSettings } from '@shared/types'
 import { getScheduleTags } from '@shared/scheduleTags'
+import { getTimeBlockPresets } from '@shared/timeBlocks'
 import { restoreLatest } from './backup'
 
 const DEFAULT_DND = { enabled: false, from: '23:00', to: '07:00' }
@@ -13,6 +14,7 @@ const DEFAULT_HOTKEYS = { togglePet: 'Alt+Q', quickAdd: 'Alt+N' }
 const DEFAULTS: AppSettings = {
   version: 1,
   scheduleTags: getScheduleTags(),
+  timeBlockPresets: getTimeBlockPresets(),
   pet: { scale: 1, skinId: 'timescale' },
   reminder: {
     morningBriefing: { enabled: true, time: '08:30' },
@@ -46,6 +48,7 @@ function merge(raw: Partial<AppSettings>): AppSettings {
     ...DEFAULTS,
     ...raw,
     scheduleTags: getScheduleTags(raw.scheduleTags),
+    timeBlockPresets: getTimeBlockPresets(raw.timeBlockPresets),
     pet: { ...DEFAULTS.pet, ...raw.pet },
     reminder: {
       ...DEFAULTS.reminder,

@@ -6,7 +6,7 @@ import { BrowserWindow, ipcMain } from 'electron'
 import { IPC } from '@shared/ipc'
 import type { RepeatType, Schedule, TisExamPreview } from '@shared/types'
 import { parseSchedule } from './nlParser'
-import { listSchedules, removeSchedule, upsertSchedule, listTimeBlocks, upsertTimeBlock, removeTimeBlock, listTimetables, saveTisExams } from './store'
+import { listSchedules, removeSchedule, upsertSchedule, listTimeBlocks, upsertTimeBlock, removeTimeBlock, listTimetables, previewTisExams, saveTisExams } from './store'
 import { startScheduler } from '../scheduler'
 import { celebrate, sendPanel } from '../bus'
 import { loadSettings } from '../store/settings'
@@ -95,14 +95,16 @@ export function registerScheduleIpc(): void {
       if (!rows) return null
       const preview = parseTisExams(rows)
       tisDrafts.set(sender, preview)
-      return preview
+      return { ...preview, terms: preview.terms.map(term => ({ ...term, entries: previewTisExams(term.firstMonday, term.entries) })) }
     } finally { tisReading.delete(sender) }
   })
 
-  ipcMain.handle(IPC.SchedulesImportTisExams, ({ sender }, selected: unknown) => {
-    const term = tisDrafts.get(sender)?.terms.find(option => option.firstMonday === selected)
+  ipcMain.handle(IPC.SchedulesImportTisExams, ({ sender }, firstMonday: unknown, selected?: unknown) => {
+    const term = tisDrafts.get(sender)?.terms.find(option => option.firstMonday === firstMonday)
     if (!term) throw new Error('请先读取 TIS 考试并确认学期。')
-    const result = saveTisExams(term.firstMonday, term.entries)
+    if (selected !== undefined && (!Array.isArray(selected) || !selected.length || selected.length > term.entries.length ||
+        selected.some(index => !Number.isInteger(index) || index < 0 || index >= term.entries.length))) throw new Error('请选择要导入的考试。')
+    const result = saveTisExams(term.firstMonday, term.entries, selected === undefined ? undefined : new Set(selected))
     tisDrafts.delete(sender)
     if (result.added || result.updated) sendPanel({ type: 'schedulesChanged' })
     return result
@@ -144,7 +146,7 @@ export function registerScheduleIpc(): void {
     }
     // 考试资料由专用更新入口保存，日程编辑和桌宠贪睡沿用最新的资料。
     if (prev?.exam) item.exam = prev.exam
-    if (prev?.tisExam) item.tisExam = prev.tisExam
+    if (prev?.tisExam) item.tisExam = { ...prev.tisExam, time: prev.tisExam.time ?? prev.time }
     upsertSchedule(item)
     sendPanel({ type: 'schedulesChanged' })
   })
@@ -161,6 +163,7 @@ export function registerScheduleIpc(): void {
         throw new Error('出发时间需早于开考时间')
       }
       next.time = when.time
+      if (previous.tisExam) next.tisExam = { ...previous.tisExam, time: previous.tisExam.time ?? previous.time }
       next.endTime = when.endTime
       next.allDay = when.allDay
       next.timePrecision = when.timePrecision

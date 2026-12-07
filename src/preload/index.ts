@@ -49,7 +49,7 @@ const api: PetApi = {
     upsert: (s) => ipcRenderer.invoke(IPC.SchedulesUpsert, s),
     updateExam: (id, details, timing) => ipcRenderer.invoke(IPC.SchedulesUpdateExam, id, details, timing),
     previewTisExams: () => ipcRenderer.invoke(IPC.SchedulesPreviewTisExams),
-    importTisExams: (firstMonday) => ipcRenderer.invoke(IPC.SchedulesImportTisExams, firstMonday),
+    importTisExams: (firstMonday, selected) => ipcRenderer.invoke(IPC.SchedulesImportTisExams, firstMonday, selected),
     remove: (id: string) => ipcRenderer.invoke(IPC.SchedulesDelete, id),
     toggleDone: (id: string, occurrenceKey: string) =>
       ipcRenderer.invoke(IPC.SchedulesToggleDone, { id, occurrenceKey })
